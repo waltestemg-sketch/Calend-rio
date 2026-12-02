@@ -142,6 +142,13 @@ var GALLERY_SCREENS = ['gallery', 'galleryMenu', 'allMedia', 'favorites', 'trash
 function showScreen(id) {
   qa('.screen').forEach(function (x) { x.classList.remove('active'); });
   $(id).classList.add('active'); window.scrollTo(0, 0);
+  syncSecure();
+}
+var lastSecure = null;
+function syncSecure() {
+  var on = !!(unlocked && app.settings.blockShots);
+  if (on === lastSecure) return; lastSecure = on;
+  N.call('app.secure', { on: on }).catch(function () { lastSecure = null; });
 }
 function topScreen() { return stack[stack.length - 1]; }
 function go(id, opt) {
@@ -403,7 +410,7 @@ function tryOpenGallery() {
   askPin('Confirmar identidade', 'Digite seu PIN para continuar.', openGallery);
 }
 function lockGallery() {
-  var was = unlocked; unlocked = false; needLock = false; selectMode = false; selected = {}; stopVideo();
+  var was = unlocked; unlocked = false; syncSecure(); needLock = false; selectMode = false; selected = {}; stopVideo();
   var pc = $('photoContent'); if (pc) pc.innerHTML = '';
   stack = ['calendar']; showScreen('calendar'); drawCalendar();
   if (was) maybeAutoBackup();
@@ -908,7 +915,7 @@ function wire() {
   /* galeria – preferências */
   bindToggle('rowVideosFirst', 'tgVideosFirst', 'videosFirst');
   bindToggle('rowConfirmDel', 'tgConfirmDel', 'confirmDelete');
-  bindToggle('rowShots', 'tgShots', 'blockShots', function (nv) { N.call('app.secure', { on: nv }).catch(function () { }); });
+  bindToggle('rowShots', 'tgShots', 'blockShots', function (nv) { syncSecure(); });
   on('rowSort', 'click', function () { go('sortOptions'); }); on('rowView', 'click', function () { go('viewOptions'); });
   on('btnClearCache', 'click', function () { confirmBox('Limpar cache?', 'Somente arquivos temporários serão removidos.', 'Limpar cache', async function () { try { await N.call('cache.clear'); } catch (e) { } toast('Cache limpo'); drawStorage(); }); });
   /* galeria */
@@ -1052,7 +1059,7 @@ async function boot() {
   var c = $('cfgMonth'); if (c) fillAccess();
   drawCalendar(); drawYear();
   purgeOld();
-  N.call('app.secure', { on: !!app.settings.blockShots }).catch(function () { });
+  syncSecure();
   N.call('share.setEnabled', { on: !!app.settings.phoneGallery }).catch(function () { });
   scheduleReminders();
   N.call('icon.update', { dyn: app.settings.dynIcon !== false }).catch(function () { });

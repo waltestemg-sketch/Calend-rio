@@ -41,8 +41,6 @@ public abstract class HostActivity extends AppCompatActivity {
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     protected void onCreate(Bundle b) {
         super.onCreate(b);
-        boolean secure = getSharedPreferences("ui", MODE_PRIVATE).getBoolean("secure", true);
-        if (secure) getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setStatusBarColor(Color.parseColor("#050607"));
         getWindow().setNavigationBarColor(Color.parseColor("#050607"));
         web = new WebView(this);
@@ -246,7 +244,6 @@ public abstract class HostActivity extends AppCompatActivity {
     }
 
     void setSecure(boolean on) {
-        getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("secure", on).apply();
         if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
     }

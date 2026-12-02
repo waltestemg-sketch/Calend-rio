@@ -356,7 +356,9 @@ final class Bridge {
                 AuthorizationResult r = Identity.getAuthorizationClient(a).getAuthorizationResultFromIntent(data);
                 finishSignIn(id, r);
             } catch (Throwable t) {
-                fail(id, new DriveClient.DriveEx("AUTH", "Login cancelado."));
+                String det = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+                if (t instanceof com.google.android.gms.common.api.ApiException) det = "código " + ((com.google.android.gms.common.api.ApiException) t).getStatusCode() + " · " + det;
+                fail(id, new DriveClient.DriveEx("AUTH", res == android.app.Activity.RESULT_CANCELED ? "Login cancelado (" + det + ")." : "Login do Google falhou (" + det + ")."));
             }
         }
     }
@@ -379,7 +381,9 @@ final class Bridge {
         }).addOnFailureListener(new com.google.android.gms.tasks.OnFailureListener() {
             @Override
             public void onFailure(Exception e) {
-                fail(id, new DriveClient.DriveEx("AUTH", "Login do Google indisponível (" + (e.getMessage() == null ? "erro" : e.getMessage()) + ")."));
+                String det = e.getMessage() == null ? "erro" : e.getMessage();
+                if (e instanceof com.google.android.gms.common.api.ApiException) det = "código " + ((com.google.android.gms.common.api.ApiException) e).getStatusCode() + " · " + det;
+                fail(id, new DriveClient.DriveEx("AUTH", "Login do Google falhou (" + det + ")."));
             }
         });
     }
