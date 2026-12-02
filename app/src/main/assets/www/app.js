@@ -140,6 +140,7 @@ function setChoiceIcons(container, val) {
 /* ---------- navegação ---------- */
 var GALLERY_SCREENS = ['gallery', 'galleryMenu', 'allMedia', 'favorites', 'trash', 'albumDetail', 'selectItems', 'gallerySearch', 'photoViewer', 'videoPlayer', 'mediaDetails', 'exitConfirm', 'import', 'importProgress'];
 function showScreen(id) {
+  if ($('drawer')) { layer('drawerScrim', false); layer('drawer', false); layer('pickerScrim', false); layer('pickerSheet', false); }
   qa('.screen').forEach(function (x) { x.classList.remove('active'); });
   $(id).classList.add('active'); window.scrollTo(0, 0);
   syncSecure();
@@ -256,6 +257,8 @@ function drawCalendar() {
     if (eventsOn(dt).length) { var dot = document.createElement('i'); dot.className = 'eventdot'; b.appendChild(dot); }
     g.appendChild(b);
   }
+  var pt = $('addPillText'); if (pt) pt.textContent = (app.settings.lang === 'en' ? 'Add on ' : 'Adic. em ') + sel.getDate() + (app.settings.lang === 'pt' || !app.settings.lang ? ' de ' : ' ') + MSHORT[L()][sel.getMonth()].toLowerCase();
+  var tn = $('todayNum'); if (tn) tn.textContent = new Date().getDate();
   $('bigdate').textContent = sel.getDate();
   $('weekday').textContent = WD[L()][sel.getDay()] + '.';
   var evs = eventsOn(sel), box = $('dayEvents');
@@ -324,9 +327,49 @@ function runEventSearch() {
   box.innerHTML = r.length ? r.map(function (e) { return '<div class="row evline" data-id="' + e.id + '" data-d="' + e.date + '">' + esc(fmtDate(e.date)) + ' · ' + esc(e.start || '') + ' · ' + esc(e.title) + '</div>'; }).join('') : '<div class="empty">' + icon('search') + '<b>Nenhum resultado</b></div>';
 }
 function drawYear() {
-  var y = cur.getFullYear();
-  qs('#year h2').textContent = y;
-  $('yearGrid').innerHTML = MSHORT[L()].map(function (m, i) { return '<button class="monthtile" data-m="' + i + '">' + m + '<br><small>' + y + '</small></button>'; }).join('');
+  var y = cur.getFullYear(), ws = app.settings.weekStart, today = new Date(), out = '';
+  var yt = $('yearTitle'); if (yt) yt.textContent = y;
+  var ytn = qs('#yearToday span'); if (ytn) ytn.textContent = today.getDate();
+  var hdr = '';
+  for (var w = 0; w < 7; w++) { var wd = (ws + w) % 7; hdr += '<span class="wd' + (wd === 0 ? ' sun' : '') + '">' + WD[L()][wd].charAt(0) + '</span>'; }
+  for (var m = 0; m < 12; m++) {
+    var first = (new Date(y, m, 1).getDay() - ws + 7) % 7, n = new Date(y, m + 1, 0).getDate(), cells = '';
+    for (var i = 0; i < first; i++) cells += '<span class="ymd blank"></span>';
+    for (var d = 1; d <= n; d++) {
+      var dt = new Date(y, m, d), c = 'ymd';
+      if (dt.getDay() === 0) c += ' sun';
+      if (same(dt, today)) c += ' today'; else if (eventsOn(dt).length) c += ' ev';
+      cells += '<span class="' + c + '">' + d + '</span>';
+    }
+    var curM = (today.getFullYear() === y && today.getMonth() === m) ? ' cur' : '';
+    out += '<div class="ymonth' + curM + '" id="ym' + m + '" data-m="' + m + '"><div class="ym-title"><span>' + MSHORT[L()][m].toLowerCase() + '</span></div><div class="ym-grid">' + hdr + cells + '</div></div>';
+  }
+  $('yearGrid').innerHTML = out;
+}
+/* ---------- menu lateral e seletor de mês/ano ---------- */
+var pickY = 0, pickMode = 'months', pickStart = 0;
+function layer(id, open) { var e = $(id); if (e) e.classList.toggle('open', open); }
+function openDrawer() { drawDrawerCals(); layer('drawerScrim', true); layer('drawer', true); }
+function closeDrawer() { layer('drawerScrim', false); layer('drawer', false); }
+function drawDrawerCals() {
+  var box = $('drawerCals'); if (!box) return;
+  box.innerHTML = app.calendars.map(function (c) {
+    return '<button class="drawer-item cal' + (c.on ? '' : ' off') + '" data-cal="' + c.id + '" style="--c:' + esc(c.color) + '" aria-pressed="' + (c.on ? 'true' : 'false') + '">' + (c.on ? drawerCalOn : drawerCalOff) + '<span>' + esc(c.name) + '</span></button>';
+  }).join('');
+}
+var drawerCalOn = '', drawerCalOff = '';
+function openPicker() { pickY = cur.getFullYear(); pickMode = 'months'; pickStart = pickY - 1; drawPicker(); layer('pickerScrim', true); layer('pickerSheet', true); }
+function closePicker() { layer('pickerScrim', false); layer('pickerSheet', false); }
+function drawPicker() {
+  var mo = $('pickerMonths'), ye = $('pickerYears'), rg = $('pickerRange');
+  var isM = pickMode === 'months';
+  mo.classList.toggle('open', isM); mo.classList.toggle('hidden', !isM);
+  ye.classList.toggle('open', !isM); ye.classList.toggle('hidden', isM);
+  rg.classList.toggle('up', !isM);
+  rg.firstElementChild.textContent = isM ? String(pickY) : pickStart + ' – ' + (pickStart + 11);
+  mo.innerHTML = MSHORT[L()].map(function (m, i) { return '<button class="pk' + (pickY === cur.getFullYear() && i === cur.getMonth() ? ' sel' : '') + '" data-m="' + i + '">' + m.toLowerCase() + '</button>'; }).join('');
+  var yh = ''; for (var k = 0; k < 12; k++) { var yy = pickStart + k; yh += '<button class="pk' + (yy === cur.getFullYear() ? ' sel' : '') + '" data-y="' + yy + '">' + yy + '</button>'; }
+  ye.innerHTML = yh;
 }
 function drawCalendars() {
   $('calList').innerHTML = app.calendars.map(function (c) {
@@ -824,9 +867,36 @@ function wire() {
   on('btnPreviousMonth', 'click', function () { cur = new Date(cur.getFullYear(), cur.getMonth() - 1, 1); drawCalendar(); });
   on('btnNextMonth', 'click', function () { cur = new Date(cur.getFullYear(), cur.getMonth() + 1, 1); drawCalendar(); });
   on('btnToday', 'click', function () { sel = new Date(); cur = new Date(sel.getFullYear(), sel.getMonth(), 1); drawCalendar(); });
-  on('navMonth', 'click', function () { stack = ['calendar']; showScreen('calendar'); drawCalendar(); });
-  on('navAgenda', 'click', function () { go('agenda'); });
-  on('navReminders', 'click', function () { go('reminders'); });
+  on('btnMenu', 'click', openDrawer);
+  on('drawerClose', 'click', closeDrawer); on('drawerScrim', 'click', closeDrawer);
+  on('drawerSettings', 'click', closeDrawer);
+  var c1 = $('cal1'), c3 = $('cal3');
+  if (c1 && c3) {
+    drawerCalOn = c1.querySelector('svg').outerHTML; drawerCalOff = c3.querySelector('svg').outerHTML;
+    var holder = document.createElement('div'); holder.id = 'drawerCals'; c1.parentNode.insertBefore(holder, c1);
+    ['cal1', 'cal2', 'cal3'].forEach(function (i) { var e = $(i); if (e) e.parentNode.removeChild(e); });
+    qa('#drawer .drawer-item.acct').forEach(function (e) { e.style.display = 'none'; });
+    var grp = qs('#drawer .drawer-item.group'); if (grp) grp.addEventListener('click', function () { var h = $('drawerCals'); h.style.display = h.style.display === 'none' ? '' : 'none'; });
+  }
+  delegate('drawer', '.drawer-item[data-cal]', function (t) { var c = calById(t.getAttribute('data-cal')); if (c) { c.on = !c.on; saveApp(); drawDrawerCals(); drawCalendar(); } });
+  delegate('drawer', '.drawer-item[data-view]', function (t) {
+    var v = t.getAttribute('data-view'); closeDrawer();
+    if (v === 'year') go('year'); else if (v === 'agenda') go('agenda');
+    else if (v === 'month') { stack = ['calendar']; showScreen('calendar'); drawCalendar(); }
+    else { stack = ['calendar']; showScreen('calendar'); drawCalendar(); toast(v === 'week' ? 'Visão semanal em breve' : 'Visão diária em breve'); }
+  });
+  on('monthTitle', 'click', openPicker);
+  on('pickerScrim', 'click', closePicker);
+  on('pickerRange', 'click', function () { pickMode = pickMode === 'months' ? 'years' : 'months'; if (pickMode === 'years') pickStart = pickY - 1; drawPicker(); });
+  on('pickerPrev', 'click', function () { if (pickMode === 'months') pickY--; else pickStart -= 12; drawPicker(); });
+  on('pickerNext', 'click', function () { if (pickMode === 'months') pickY++; else pickStart += 12; drawPicker(); });
+  delegate('pickerMonths', '.pk', function (t) {
+    var m = +t.getAttribute('data-m'); cur = new Date(pickY, m, 1);
+    var td = new Date(); sel = (td.getFullYear() === pickY && td.getMonth() === m) ? td : new Date(cur);
+    closePicker(); drawCalendar();
+  });
+  delegate('pickerYears', '.pk', function (t) { pickY = +t.getAttribute('data-y'); pickMode = 'months'; drawPicker(); });
+  on('yearToday', 'click', function () { sel = new Date(); cur = new Date(sel.getFullYear(), sel.getMonth(), 1); stack = ['calendar']; showScreen('calendar'); drawCalendar(); });
   delegate('days', '.day', function (b) {
     var d = parseKey(b.getAttribute('data-k'));
     if (d.getMonth() !== cur.getMonth()) { cur = new Date(d.getFullYear(), d.getMonth(), 1); }
@@ -858,7 +928,7 @@ function wire() {
   ['agendaList', 'remindersList', 'evSearchResults'].forEach(function (id) { delegate(id, '.evline', function (t) { openEvent(t.getAttribute('data-id'), t.getAttribute('data-d')); }); });
   on('btnAddReminder', 'click', function () { go('eventForm'); });
   on('evSearchInput', 'input', runEventSearch);
-  delegate('yearGrid', '.monthtile', function (t) { var m = +t.getAttribute('data-m'); cur = new Date(cur.getFullYear(), m, 1); sel = new Date(cur); stack = ['calendar']; showScreen('calendar'); drawCalendar(); });
+  delegate('yearGrid', '.ymonth', function (t) { var m = +t.getAttribute('data-m'); cur = new Date(cur.getFullYear(), m, 1); sel = new Date(cur); stack = ['calendar']; showScreen('calendar'); drawCalendar(); });
   /* calendários */
   delegate('calList', '.row', function (t) {
     if (t.id === 'btnNewCal') { $('calendarName').value = ''; go('addCalendar'); return; }
@@ -1038,6 +1108,8 @@ evHandlers.resume = async function () {
 };
 evHandlers.back = function () {
   if ($('modalBg').classList.contains('show')) { closeModal(); return; }
+  if ($('drawer') && $('drawer').classList.contains('open')) { closeDrawer(); return; }
+  if ($('pickerSheet') && $('pickerSheet').classList.contains('open')) { closePicker(); return; }
   var t = topScreen();
   if (mode === 'share') { N.call('app.finish'); return; }
   if (t === 'calendar') { N.call('app.moveToBack').catch(function () { }); return; }
