@@ -1,0 +1,1065 @@
+/* Calendário + Galeria privada — lógica das telas.
+   O visual (HTML/CSS) vem pronto; aqui ficam navegação, dados e chamadas ao Android (ponte NB). */
+(function () {
+'use strict';
+var BASE = 'https://calendario.local';
+function $(id) { return document.getElementById(id); }
+function qs(s, r) { return (r || document).querySelector(s); }
+function qa(s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); }
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+function icon(n) { return '<img src="assets/icons/' + n + '.svg" class="uiicon" aria-hidden="true">'; }
+function thumbUrl(id) { return BASE + '/thumb/' + id; }
+function mediaUrl(id) { return BASE + '/media/' + id; }
+
+/* ---------- ponte com o Android ---------- */
+var N = {
+  _id: 0, _cb: {},
+  call: function (m, a) {
+    return new Promise(function (res, rej) {
+      if (!window.NB) { rej(new Error('sem ponte')); return; }
+      var id = ++N._id; N._cb[id] = { res: res, rej: rej };
+      try { window.NB.call(m, JSON.stringify(a || {}), id); } catch (e) { delete N._cb[id]; rej(e); }
+    });
+  }
+};
+window.__n = function (id, ok, payload) {
+  var c = N._cb[id]; if (!c) return; delete N._cb[id];
+  if (ok) c.res(payload); else { var e = new Error((payload && payload.error) || 'erro'); e.code = payload && payload.code; c.rej(e); }
+};
+var evHandlers = {};
+window.__ev = function (name, payload) { if (evHandlers[name]) evHandlers[name](payload); };
+
+/* ---------- estado ---------- */
+var MONTHS = { pt: ['JANEIRO', 'FEVEREIRO', 'MARÇO', 'ABRIL', 'MAIO', 'JUNHO', 'JULHO', 'AGOSTO', 'SETEMBRO', 'OUTUBRO', 'NOVEMBRO', 'DEZEMBRO'], en: ['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'], es: ['ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO', 'JULIO', 'AGOSTO', 'SEPTIEMBRE', 'OCTUBRE', 'NOVIEMBRE', 'DICIEMBRE'] };
+var MSHORT = { pt: ['JAN.', 'FEV.', 'MAR.', 'ABR.', 'MAI.', 'JUN.', 'JUL.', 'AGO.', 'SET.', 'OUT.', 'NOV.', 'DEZ.'], en: ['JAN.', 'FEB.', 'MAR.', 'APR.', 'MAY', 'JUN.', 'JUL.', 'AUG.', 'SEP.', 'OCT.', 'NOV.', 'DEC.'], es: ['ENE.', 'FEB.', 'MAR.', 'ABR.', 'MAY.', 'JUN.', 'JUL.', 'AGO.', 'SEP.', 'OCT.', 'NOV.', 'DIC.'] };
+var WD = { pt: ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'], en: ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'], es: ['DOM', 'LUN', 'MAR', 'MIÉ', 'JUE', 'VIE', 'SÁB'] };
+var COLOR_NAMES = { '#5b91ee': 'Azul', '#16b4a7': 'Verde-água', '#e47779': 'Vermelho', '#e5b85c': 'Amarelo', '#9a7be8': 'Roxo', '#8da1a5': 'Cinza' };
+var LANG_NAMES = { pt: 'Português (Brasil)', en: 'English', es: 'Español' };
+var DATE_FMT_NAMES = { DMY: 'DD/MM/AAAA', MDY: 'MM/DD/AAAA', YMD: 'AAAA-MM-DD' };
+var SORT_NAMES = { recent: 'Mais recentes', old: 'Mais antigos', name: 'Nome', size: 'Tamanho' };
+var VIEW_NAMES = { s: 'Grade pequena', l: 'Grade grande', list: 'Lista' };
+
+function defaults() {
+  return {
+    v: 1, events: [],
+    calendars: [{ id: 'c1', name: 'Pessoal', color: '#16b4a7', on: true }, { id: 'c2', name: 'Trabalho', color: '#5b91ee', on: true }],
+    settings: { dynIcon: true, weekStart: 0, alerts: true, sound: true, vibrate: false, dark: true, eventColor: '#5b91ee', lang: 'pt', dateFmt: 'DMY', bio: false, lockOnExit: true, sortBy: 'recent', view: 's', videosFirst: false, confirmDelete: true, blockShots: true, autoBackup: true, incPhotos: true, incVideos: true, phoneGallery: true, deleteOriginal: false },
+    gesture: { year: null, month: null, day: null, taps: 7 },
+    sec: { fails: 0, lockUntil: 0, hasPin: false },
+    firstRun: true, hasBackupPass: false, lastBackup: null, dirty: false, askedNotif: false
+  };
+}
+var app = defaults();
+var meta = { albums: [{ id: 'a0', name: 'Importados' }], items: [] };
+var cur = new Date(), sel = new Date();
+var stack = ['calendar'];
+var unlocked = false, needLock = false, advOK = false;
+var galleryFilter = 'Tudo', curAlbum = 'a0', curId = null, ctxIds = [], editingId = null, detailEv = null, detailDate = null;
+var selected = {}, selectMode = false, trashSelId = null;
+var mode = 'main';
+
+function merge(base, extra) {
+  if (!extra) return base;
+  var out = {};
+  Object.keys(base).forEach(function (k) {
+    var b = base[k], e = extra[k];
+    if (e === undefined) out[k] = b;
+    else if (b && typeof b === 'object' && !Array.isArray(b)) out[k] = merge(b, e);
+    else out[k] = e;
+  });
+  Object.keys(extra).forEach(function (k) { if (!(k in out)) out[k] = extra[k]; });
+  return out;
+}
+function uid(p) { return p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+var saveTimer = { app: 0, meta: 0 };
+function saveApp() { clearTimeout(saveTimer.app); saveTimer.app = setTimeout(saveAppNow, 250); }
+function saveAppNow() { clearTimeout(saveTimer.app); return N.call('state.saveApp', { json: JSON.stringify(app) }).catch(function () { }); }
+function saveMeta() { app.dirty = true; clearTimeout(saveTimer.meta); saveTimer.meta = setTimeout(saveMetaNow, 250); saveApp(); }
+function saveMetaNow() { clearTimeout(saveTimer.meta); return N.call('state.saveMeta', { json: JSON.stringify(meta) }).catch(function () { }); }
+async function loadAll() {
+  var st = await N.call('state.load');
+  app = merge(defaults(), st.app ? JSON.parse(st.app) : null);
+  if (st.meta) { try { meta = JSON.parse(st.meta); } catch (e) { } }
+  if (!meta.albums || !meta.albums.length) meta.albums = [{ id: 'a0', name: 'Importados' }];
+  if (!meta.items) meta.items = [];
+  app.sec.hasPin = !!st.hasPin;
+}
+
+/* ---------- utilidades ---------- */
+function L() { return app.settings.lang || 'pt'; }
+function pad(n) { return (n < 10 ? '0' : '') + n; }
+function dkey(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+function parseKey(k) { var p = k.split('-'); return new Date(+p[0], +p[1] - 1, +p[2]); }
+function same(a, b) { return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate(); }
+function fmtDate(k) {
+  var p = k.split('-'), f = app.settings.dateFmt;
+  if (f === 'MDY') return p[1] + '/' + p[2] + '/' + p[0];
+  if (f === 'YMD') return k;
+  return p[2] + '/' + p[1] + '/' + p[0];
+}
+function fmtBytes(b) {
+  if (b < 1024) return b + ' B';
+  if (b < 1048576) return (b / 1024).toFixed(0) + ' KB';
+  if (b < 1073741824) return (b / 1048576).toFixed(b < 10485760 ? 1 : 0).replace('.', ',') + ' MB';
+  return (b / 1073741824).toFixed(2).replace('.', ',') + ' GB';
+}
+function fmtTime(s) { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ':' + pad(s % 60); }
+function dayDiff(a, b) { return Math.round((Date.UTC(a.getFullYear(), a.getMonth(), a.getDate()) - Date.UTC(b.getFullYear(), b.getMonth(), b.getDate())) / 86400000); }
+function toast(msg) {
+  var t = $('toast');
+  if (!t) { t = document.createElement('div'); t.id = 'toast'; document.body.appendChild(t); var sx = 0, sy = 0; t.addEventListener('touchstart', function (e) { sx = e.touches[0].clientX; sy = e.touches[0].clientY; }, { passive: true }); t.addEventListener('touchend', function (e) { var c = e.changedTouches[0]; if (Math.abs(c.clientX - sx) > 40 || sy - c.clientY > 30) t.classList.remove('show'); }); }
+  t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(function () { t.classList.remove('show'); }, 2600);
+}
+function modalHtml(html) { $('modalBox').innerHTML = html; $('modalBg').classList.add('show'); }
+function closeModal() { $('modalBg').classList.remove('show'); $('modalBox').innerHTML = ''; }
+function confirmBox(title, msg, okLabel, fn) {
+  modalHtml('<h3>' + esc(title) + '</h3><p>' + esc(msg) + '</p><div class="actions"><button class="secondary" id="mCancel">Cancelar</button><button class="primary" id="mOk">' + esc(okLabel || 'Confirmar') + '</button></div>');
+  $('mCancel').onclick = closeModal; $('mOk').onclick = function () { closeModal(); fn(); };
+}
+function infoBox(title, msg) {
+  modalHtml('<h3>' + esc(title) + '</h3>' + (msg ? '<p>' + esc(msg) + '</p>' : '') + '<div class="actions"><button class="primary" id="mOk">OK</button></div>');
+  $('mOk').onclick = closeModal;
+}
+function toggleEl(el, on) { if (el) el.classList.toggle('on', !!on); }
+function bindToggle(rowId, tgId, key, onChange) {
+  var row = $(rowId); if (!row) return;
+  row.addEventListener('click', async function () {
+    var nv = !app.settings[key];
+    if (onChange) { var r = await onChange(nv); if (r === false) return; }
+    app.settings[key] = nv; toggleEl($(tgId), nv); saveApp();
+  });
+}
+function setChoiceIcons(container, val) {
+  qa('.choice, .row[data-v]', container).forEach(function (b) {
+    var on = b.getAttribute('data-v') === String(val);
+    var im = qs('img', b); if (im) im.src = 'assets/icons/' + (on ? 'check-circle' : 'circle-outline') + '.svg';
+    b.classList.toggle('selected', on);
+  });
+}
+
+/* ---------- navegação ---------- */
+var GALLERY_SCREENS = ['gallery', 'galleryMenu', 'allMedia', 'favorites', 'trash', 'albumDetail', 'selectItems', 'gallerySearch', 'photoViewer', 'videoPlayer', 'mediaDetails', 'exitConfirm', 'import', 'importProgress'];
+function showScreen(id) {
+  qa('.screen').forEach(function (x) { x.classList.remove('active'); });
+  $(id).classList.add('active'); window.scrollTo(0, 0);
+}
+function topScreen() { return stack[stack.length - 1]; }
+function go(id, opt) {
+  if (!$(id)) return;
+  if (GALLERY_SCREENS.indexOf(id) >= 0 && !unlocked) id = 'calendar';
+  leave(topScreen(), id);
+  if (topScreen() !== id) stack.push(id);
+  showScreen(id); enter(id, opt || {});
+}
+function back() {
+  if (stack.length <= 1) return;
+  var from = stack.pop(), id = topScreen();
+  leave(from, id); showScreen(id); enter(id, { back: true });
+}
+function replaceTop(id) { stack[stack.length - 1] = id; showScreen(id); enter(id, { keep: true }); }
+function resetTo(id) { stack = ['calendar']; if (id !== 'calendar') stack.push(id); showScreen(id); enter(id, {}); }
+function leave(from) {
+  if (from === 'videoPlayer') stopVideo();
+  if (from === 'photoViewer') { var pc = $('photoContent'); if (pc) pc.classList.remove('expanded'); }
+  if (from === 'selectItems') selectMode = false;
+}
+window.go = go; window.back = back;
+
+function enter(id, opt) {
+  var fn = ENTER[id]; if (fn) fn(opt);
+}
+var ENTER = {
+  calendar: function () { drawCalendar(); },
+  year: function () { drawYear(); },
+  eventForm: function (o) { prepareEventForm(o); },
+  eventSearch: function () { runEventSearch(); },
+  calendarAccounts: function () { drawCalendars(); },
+  weekStart: function () { setChoiceIcons($('weekOpts'), app.settings.weekStart); },
+  settings: function () { $('valWeekStart').textContent = weekName(app.settings.weekStart); },
+  notifications: function () { toggleEl($('tgAlerts'), app.settings.alerts); toggleEl($('tgSound'), app.settings.sound); toggleEl($('tgVibrate'), app.settings.vibrate); },
+  appearance: function () { toggleEl($('tgDark'), app.settings.dark); $('valColor').innerHTML = esc(COLOR_NAMES[app.settings.eventColor] || 'Personalizada') + ' ' + icon('chevron-right'); },
+  language: function () { $('valLang').innerHTML = esc(LANG_NAMES[L()]) + ' ' + icon('chevron-right'); $('valDateFmt').innerHTML = esc(DATE_FMT_NAMES[app.settings.dateFmt]) + ' ' + icon('chevron-right'); },
+  eventColor: function () { tmpColor = app.settings.eventColor; qa('#swatches button').forEach(function (b) { b.style.outline = b.getAttribute('data-c') === tmpColor ? '3px solid white' : 'none'; }); },
+  languageOptions: function () { tmpVal = L(); setChoiceIcons($('languageOptions'), tmpVal); },
+  dateFormatOptions: function () { tmpVal = app.settings.dateFmt; setChoiceIcons($('dateFormatOptions'), tmpVal); },
+  sortOptions: function () { tmpVal = app.settings.sortBy; setChoiceIcons($('sortOptions'), tmpVal); },
+  viewOptions: function () { tmpVal = app.settings.view; setChoiceIcons($('viewOptions'), tmpVal); },
+  about: function () { N.call('app.info').then(function (i) { $('aboutVersion').textContent = 'Versão ' + i.versionName; }).catch(function () { }); },
+  agenda: function () { drawAgenda(); },
+  reminders: function () { drawReminders(); },
+  eventDetails: function () { drawEventDetails(); },
+  accessConfig: function () { fillAccess(); },
+  security: function () { toggleEl($('tgBio'), app.settings.bio); toggleEl($('tgLockExit'), app.settings.lockOnExit); $('pinField').value = ''; },
+  gallerySettings: function () { drawGallerySettings(); },
+  storageSettings: function () { drawStorage(); },
+  permissions: function () { drawPermissions(); },
+  advanced: function () { toggleEl($('tgDynIcon'), app.settings.dynIcon !== false); },
+  sharePrefs: function () { toggleEl($('togglePhoneGallery'), app.settings.phoneGallery); toggleEl($('toggleDeleteOriginal'), app.settings.deleteOriginal); },
+  gallery: function () { drawGallery(); },
+  allMedia: function () { drawAll(); },
+  favorites: function () { drawFavs(); },
+  trash: function () { drawTrash(); },
+  albumDetail: function () { drawAlbum(); },
+  selectItems: function (o) { selectMode = true; if (!o.back) selected = {}; drawSelect(); },
+  gallerySearch: function () { runGallerySearch(); },
+  mediaDetails: function () { drawMediaDetails(); },
+  backup: function () { drawBackup(); },
+  driveAccount: function () { drawAccount(); },
+  restoreList: function () { drawRestoreList(); },
+  lockScreen: function () { $('lockPin').value = ''; $('lockMsg').textContent = ''; checkLockout(true); },
+  lockedOut: function () { tickLockout(); },
+  pinCreate: function () { $('newPin').value = ''; $('confirmPin').value = ''; pinTarget = 'newPin'; },
+  backupPassword: function () { $('backupPass1').value = ''; $('backupPass2').value = ''; $('backupUnderstand').checked = false; $('strengthLabel').textContent = 'Força da senha'; },
+  restorePassword: function () { $('restorePass').value = ''; $('restorePassError').textContent = ''; }
+};
+var tmpVal = null, tmpColor = null, pinTarget = 'newPin';
+function weekName(v) { return v === 1 ? 'Segunda-feira' : v === 6 ? 'Sábado' : 'Domingo'; }
+
+/* ---------- calendário ---------- */
+function calById(id) { return app.calendars.filter(function (c) { return c.id === id; })[0]; }
+function occursOn(ev, d) {
+  var b = parseKey(ev.date); if (d < b && !same(d, b)) return false;
+  var r = ev.repeat || 'Não repetir';
+  if (r === 'Não repetir') return same(d, b);
+  if (r === 'Diariamente') return true;
+  if (r === 'Semanalmente') return dayDiff(d, b) % 7 === 0;
+  if (r === 'Mensalmente') return d.getDate() === b.getDate();
+  if (r === 'Anualmente') return d.getDate() === b.getDate() && d.getMonth() === b.getMonth();
+  return false;
+}
+function visibleEvent(ev) { var c = calById(ev.cal); return !c || c.on; }
+function eventsOn(d) {
+  return app.events.filter(function (e) { return visibleEvent(e) && occursOn(e, d); })
+    .sort(function (a, b) { return (a.start || '').localeCompare(b.start || ''); });
+}
+function eventColor(ev) { var c = calById(ev.cal); return (c && c.color) || app.settings.eventColor; }
+function drawCalendar() {
+  var y = cur.getFullYear(), m = cur.getMonth(), ws = app.settings.weekStart;
+  $('monthTitle').textContent = MSHORT[L()][m];
+  var wk = qa('.week span'); wk.forEach(function (s, i) { s.textContent = WD[L()][(ws + i) % 7]; s.style.color = ((ws + i) % 7 === 0) ? 'var(--red)' : ''; });
+  var first = (new Date(y, m, 1).getDay() - ws + 7) % 7, n = new Date(y, m + 1, 0).getDate(), g = $('days');
+  g.innerHTML = '';
+  var today = new Date();
+  for (var i = 0; i < 42; i++) {
+    var day = i - first + 1, valid = day > 0 && day <= n, dt = new Date(y, m, day);
+    var num = valid ? day : day < 1 ? new Date(y, m, 0).getDate() + day : day - n;
+    var b = document.createElement('button');
+    b.className = 'day ' + (!valid ? 'dim ' : '') + (dt.getDay() === 0 ? 'sun ' : '') + (same(dt, sel) ? 'sel ' : '') + (same(dt, today) ? 'today' : '');
+    b.textContent = num; b.setAttribute('data-k', dkey(dt));
+    if (eventsOn(dt).length) { var dot = document.createElement('i'); dot.className = 'eventdot'; b.appendChild(dot); }
+    g.appendChild(b);
+  }
+  $('bigdate').textContent = sel.getDate();
+  $('weekday').textContent = WD[L()][sel.getDay()] + '.';
+  var evs = eventsOn(sel), box = $('dayEvents');
+  box.innerHTML = evs.length ? evs.map(function (e) { return '<div class="hint evline" data-id="' + e.id + '"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + eventColor(e) + ';margin-right:7px"></span>' + esc(e.start || '') + ' ' + esc(e.title) + '</div>'; }).join('') : '<div class="hint" id="dayHint">Nenhum evento para este dia.</div>';
+}
+function prepareEventForm(o) {
+  var sel2 = $('evCal'); sel2.innerHTML = app.calendars.map(function (c) { return '<option value="' + c.id + '">' + esc(c.name) + '</option>'; }).join('');
+  if (o && o.keep && editingId) {
+    var e = app.events.filter(function (x) { return x.id === editingId; })[0] || {};
+    $('eventFormTitle').textContent = 'Editar evento';
+    $('eventName').value = e.title || ''; $('eventDate').value = e.date || dkey(sel); $('evStart').value = e.start || '09:00'; $('evEnd').value = e.end || '10:00';
+    $('evPlace').value = e.place || ''; $('evRepeat').value = e.repeat || 'Não repetir'; $('evReminder').value = e.reminder || 'Sem lembrete'; $('evNotes').value = e.notes || ''; $('evCal').value = e.cal || app.calendars[0].id;
+  } else {
+    editingId = null; $('eventFormTitle').textContent = 'Novo evento';
+    $('eventName').value = ''; $('eventDate').value = dkey(sel); $('evStart').value = '09:00'; $('evEnd').value = '10:00'; $('evPlace').value = ''; $('evRepeat').value = 'Não repetir'; $('evReminder').value = 'Na hora'; $('evNotes').value = ''; $('evCal').value = app.calendars[0].id;
+  }
+}
+function saveEvent() {
+  var title = $('eventName').value.trim(), date = $('eventDate').value;
+  if (!title) { toast('Informe o título do evento.'); return; }
+  if (!date) { toast('Informe a data.'); return; }
+  if ($('evEnd').value && $('evStart').value && $('evEnd').value < $('evStart').value) { toast('O término deve ser depois do início.'); return; }
+  var ev = { id: editingId || uid('e'), title: title, date: date, start: $('evStart').value, end: $('evEnd').value, place: $('evPlace').value.trim(), repeat: $('evRepeat').value, reminder: $('evReminder').value, notes: $('evNotes').value.trim(), cal: $('evCal').value };
+  if (editingId) { app.events = app.events.map(function (x) { return x.id === editingId ? ev : x; }); } else app.events.push(ev);
+  sel = parseKey(date); cur = new Date(sel.getFullYear(), sel.getMonth(), 1);
+  saveApp(); scheduleReminders(); editingId = null;
+  stack = ['calendar']; showScreen('calendar'); drawCalendar(); toast('Salvo');
+}
+function openEvent(id, dateKey) {
+  detailEv = id; detailDate = dateKey || null; go('eventDetails');
+}
+function offsetMin(r) { return r === '5 minutos antes' ? 5 : r === '30 minutos antes' ? 30 : r === '1 hora antes' ? 60 : r === '1 dia antes' ? 1440 : r === 'Na hora' ? 0 : -1; }
+function drawEventDetails() {
+  var e = app.events.filter(function (x) { return x.id === detailEv; })[0];
+  if (!e) { back(); return; }
+  var c = calById(e.cal);
+  $('detailEventTitle').textContent = e.title;
+  $('detailEventDate').textContent = fmtDate(detailDate || e.date) + ' · ' + (e.start || '') + (e.end ? ' – ' + e.end : '');
+  $('detPlace').textContent = 'Local: ' + (e.place || '—');
+  $('detCal').textContent = 'Calendário: ' + (c ? c.name : '—');
+  $('detRepeat').textContent = 'Repetição: ' + (e.repeat || 'Não repetir');
+  $('detReminder').textContent = 'Lembrete: ' + (e.reminder || 'Sem lembrete');
+  $('detNotes').textContent = 'Notas: ' + (e.notes || '—');
+}
+function nextOccurrences(daysAhead, onlyReminders) {
+  var out = [], start = new Date(); start.setHours(0, 0, 0, 0);
+  for (var i = 0; i < daysAhead; i++) {
+    var d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+    eventsOn(d).forEach(function (e) { if (!onlyReminders || offsetMin(e.reminder) >= 0) out.push({ e: e, d: d }); });
+  }
+  return out;
+}
+function relDay(d) { var n = dayDiff(d, new Date()); return n === 0 ? 'Hoje' : n === 1 ? 'Amanhã' : fmtDate(dkey(d)); }
+function drawAgenda() {
+  var list = nextOccurrences(30, false);
+  $('agendaList').innerHTML = list.length ? list.map(function (o) { return '<div class="row evline" data-id="' + o.e.id + '" data-d="' + dkey(o.d) + '">' + esc(relDay(o.d)) + ' · ' + esc(o.e.start || '') + ' · ' + esc(o.e.title) + '</div>'; }).join('') : '<div class="empty">' + icon('list') + '<b>Nenhum evento nos próximos 30 dias</b></div>';
+}
+function drawReminders() {
+  var list = nextOccurrences(60, true);
+  $('remindersList').innerHTML = list.length ? list.map(function (o) { return '<div class="row evline" data-id="' + o.e.id + '" data-d="' + dkey(o.d) + '">' + esc(relDay(o.d)) + ' · ' + esc(o.e.start || '') + ' · ' + esc(o.e.title) + '</div>'; }).join('') : '<div class="empty">' + icon('clock') + '<b>Nenhum lembrete programado</b></div>';
+}
+function runEventSearch() {
+  var q = ($('evSearchInput').value || '').trim().toLowerCase(), box = $('evSearchResults');
+  if (!q) { box.innerHTML = '<div class="empty">' + icon('search') + '<b>Pesquise seus compromissos</b></div>'; return; }
+  var r = app.events.filter(function (e) { return (e.title + ' ' + (e.place || '') + ' ' + (e.notes || '')).toLowerCase().indexOf(q) >= 0; }).sort(function (a, b) { return a.date.localeCompare(b.date); });
+  box.innerHTML = r.length ? r.map(function (e) { return '<div class="row evline" data-id="' + e.id + '" data-d="' + e.date + '">' + esc(fmtDate(e.date)) + ' · ' + esc(e.start || '') + ' · ' + esc(e.title) + '</div>'; }).join('') : '<div class="empty">' + icon('search') + '<b>Nenhum resultado</b></div>';
+}
+function drawYear() {
+  var y = cur.getFullYear();
+  qs('#year h2').textContent = y;
+  $('yearGrid').innerHTML = MSHORT[L()].map(function (m, i) { return '<button class="monthtile" data-m="' + i + '">' + m + '<br><small>' + y + '</small></button>'; }).join('');
+}
+function drawCalendars() {
+  $('calList').innerHTML = app.calendars.map(function (c) {
+    return '<button class="row" data-cal="' + c.id + '"><span class="color-dot" aria-hidden="true" style="background:' + c.color + '"></span> ' + esc(c.name) + ' <span class="toggle' + (c.on ? ' on' : '') + '"></span></button>';
+  }).join('') + '<button class="row" id="btnNewCal">' + icon('plus') + ' Adicionar calendário</button>';
+}
+var reminderTimer = 0;
+function scheduleReminders() {
+  clearTimeout(reminderTimer);
+  reminderTimer = setTimeout(function () {
+    var now = Date.now(), alarms = [];
+    if (app.settings.alerts) {
+      for (var i = 0; i < 60 && alarms.length < 150; i++) {
+        var d = new Date(); d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + i);
+        eventsOn(d).forEach(function (e) {
+          var off = offsetMin(e.reminder); if (off < 0) return;
+          var hm = (e.start || '09:00').split(':'), t = new Date(d.getFullYear(), d.getMonth(), d.getDate(), +hm[0], +hm[1]).getTime() - off * 60000;
+          if (t > now) alarms.push({ t: t, title: e.title, text: (e.start || '') + (e.place ? ' · ' + e.place : ''), id: e.id });
+        });
+      }
+    }
+    alarms.sort(function (a, b) { return a.t - b.t; });
+    N.call('rem.set', { alarms: alarms.slice(0, 150), sound: app.settings.sound, vibrate: app.settings.vibrate }).catch(function () { });
+  }, 300);
+}
+
+/* ---------- acesso, PIN e biometria ---------- */
+function fillAccess() {
+  var g = app.gesture, d = new Date();
+  $('cfgMonth').innerHTML = MONTHS[L()].map(function (m, i) { return '<option value="' + i + '">' + m + '</option>'; }).join('');
+  $('cfgYear').value = g.year != null ? g.year : d.getFullYear();
+  $('cfgMonth').value = g.month != null ? g.month : d.getMonth();
+  $('cfgDay').value = g.day != null ? g.day : d.getDate();
+  $('cfgTaps').value = g.taps || 7;
+}
+function saveAccess() {
+  var y = +$('cfgYear').value, m = +$('cfgMonth').value, d = +$('cfgDay').value, t = +$('cfgTaps').value;
+  if (!(y >= 1990 && y <= 2100)) { toast('Ano inválido.'); return; }
+  var max = new Date(y, m + 1, 0).getDate();
+  if (!(d >= 1 && d <= max)) { toast('Esse mês tem ' + max + ' dias.'); return; }
+  if (!(t >= 1 && t <= 30)) { toast('Use de 1 a 30 toques.'); return; }
+  app.gesture = { year: y, month: m, day: d, taps: t }; saveApp(); toast('Salvo'); back();
+}
+function isGestureDay(d) { var g = app.gesture; return g.year != null && d.getFullYear() === g.year && d.getMonth() === g.month && d.getDate() === g.day; }
+function lockLeft() { return Math.max(0, Math.ceil((app.sec.lockUntil - Date.now()) / 1000)); }
+function checkLockout(silent) { if (lockLeft() > 0) { if (!silent) go('lockedOut'); return true; } return false; }
+function tickLockout() {
+  var el = $('lockLeft'); var t = setInterval(function () {
+    if (topScreen() !== 'lockedOut') { clearInterval(t); return; }
+    var s = lockLeft(); el.textContent = s + ' segundos';
+    if (s <= 0) { clearInterval(t); back(); }
+  }, 500); el.textContent = lockLeft() + ' segundos';
+}
+async function verifyPin(pin) {
+  if (lockLeft() > 0) return { ok: false, locked: true };
+  var r = await N.call('pin.verify', { pin: pin });
+  if (r.ok) { app.sec.fails = 0; saveApp(); return { ok: true }; }
+  app.sec.fails++;
+  if (app.sec.fails >= 5) { var mult = Math.min(8, Math.pow(2, Math.floor(app.sec.fails / 5) - 1)); app.sec.lockUntil = Date.now() + 30000 * mult; app.sec.fails = app.sec.fails; }
+  saveApp();
+  return { ok: false, left: Math.max(0, 5 - (app.sec.fails % 5 || 5)), locked: lockLeft() > 0 };
+}
+function askPin(title, msg, onOk) {
+  if (lockLeft() > 0) { go('lockedOut'); return; }
+  var bio = app.settings.bio;
+  modalHtml('<h3>' + esc(title) + '</h3><p>' + esc(msg) + '</p><input class="field" id="tryPin" type="password" inputmode="numeric" maxlength="8" placeholder="PIN"><div class="actions"><button class="secondary" id="mCancel">Cancelar</button><button class="primary" id="mOk">Continuar</button></div>' + (bio ? '<button class="secondary full" id="mBio">Usar biometria</button>' : ''));
+  var inp = $('tryPin'); setTimeout(function () { try { inp.focus(); } catch (e) { } }, 100);
+  $('mCancel').onclick = closeModal;
+  async function submit() {
+    var r = await verifyPin(inp.value); inp.value = '';
+    if (r.ok) { closeModal(); onOk(); }
+    else if (r.locked) { closeModal(); go('lockedOut'); }
+    else { inp.placeholder = 'PIN incorreto · restam ' + r.left; }
+  }
+  $('mOk').onclick = submit; inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
+  if (bio) $('mBio').onclick = async function () { try { var b = await N.call('bio.prompt'); if (b.ok) { app.sec.fails = 0; closeModal(); onOk(); } } catch (e) { toast('Biometria não disponível.'); } };
+}
+function openGallery() { unlocked = true; needLock = false; resetTo('gallery'); }
+function tryOpenGallery() {
+  if (!app.sec.hasPin) return;
+  askPin('Confirmar identidade', 'Digite seu PIN para continuar.', openGallery);
+}
+function lockGallery() {
+  var was = unlocked; unlocked = false; needLock = false; selectMode = false; selected = {}; stopVideo();
+  var pc = $('photoContent'); if (pc) pc.innerHTML = '';
+  stack = ['calendar']; showScreen('calendar'); drawCalendar();
+  if (was) maybeAutoBackup();
+}
+function exitGallery(confirmed) { if (confirmed) lockGallery(); else go('exitConfirm'); }
+window.exitGallery = exitGallery;
+async function savePinFlow(newPin) {
+  await N.call('pin.set', { pin: newPin }); app.sec.hasPin = true; app.sec.fails = 0; app.sec.lockUntil = 0; saveApp();
+}
+function pinDigit(k) {
+  var e = $(pinTarget); if (!e) return;
+  if (k === 'back') e.value = e.value.slice(0, -1); else if (e.value.length < 8) e.value += k;
+}
+function saveNewPin() {
+  var a = $('newPin').value, b = $('confirmPin').value;
+  if (!/^\d{4,8}$/.test(a)) { toast('Use de 4 a 8 dígitos.'); return; }
+  if (a !== b) { toast('A confirmação é diferente.'); return; }
+  var run = async function () { await savePinFlow(a); toast('PIN atualizado'); stack = stack.filter(function (x) { return x !== 'pinCreate'; }); showScreen(topScreen()); enter(topScreen(), { back: true }); };
+  if (app.sec.hasPin && !pinVerified) askPin('Confirmar PIN atual', 'Digite o PIN atual para trocar.', function () { pinVerified = true; run(); }); else run();
+}
+var pinVerified = false;
+
+/* ---------- galeria ---------- */
+function liveItems() { return meta.items.filter(function (i) { return !i.trashed; }); }
+function albumById(id) { return meta.albums.filter(function (a) { return a.id === id; })[0]; }
+function itemById(id) { return meta.items.filter(function (i) { return i.id === id; })[0]; }
+function filterItems(list) { return list.filter(function (i) { return galleryFilter === 'Tudo' || (galleryFilter === 'Fotos' ? i.type === 'image' : i.type === 'video'); }); }
+function sortItems(list) {
+  var s = app.settings.sortBy, a = list.slice();
+  a.sort(function (x, y) { return s === 'old' ? x.added - y.added : s === 'name' ? x.name.localeCompare(y.name) : s === 'size' ? y.size - x.size : y.added - x.added; });
+  if (app.settings.videosFirst) a.sort(function (x, y) { return (y.type === 'video') - (x.type === 'video'); });
+  return a;
+}
+function tileHtml(i, opts) {
+  var chk = opts && opts.check ? '<input type="checkbox" class="chk"' + (selected[i.id] ? ' checked' : '') + ' tabindex="-1">' : '';
+  return '<button class="media ' + (i.type === 'video' ? 'video' : '') + '" data-id="' + i.id + '"><img class="thumb" loading="lazy" src="' + thumbUrl(i.id) + '" alt="">' + chk + '</button>';
+}
+function renderGrid(el, list, opts) {
+  var v = app.settings.view;
+  el.style.gridTemplateColumns = v === 'l' ? 'repeat(2,1fr)' : v === 'list' ? '1fr' : '';
+  if (v === 'list') {
+    el.innerHTML = list.map(function (i) { return '<button class="row" data-id="' + i.id + '" style="margin:3px 0"><span class="media ' + (i.type === 'video' ? 'video' : '') + '" style="width:52px;height:52px;flex:none;border-radius:8px"><img class="thumb" loading="lazy" src="' + thumbUrl(i.id) + '" alt=""></span><span>' + esc(i.name) + '<span class="sub">' + fmtBytes(i.size) + '</span></span>' + ((opts && opts.check) ? '<input type="checkbox" class="chk" style="position:static;margin-left:auto"' + (selected[i.id] ? ' checked' : '') + ' tabindex="-1">' : '') + '</button>'; }).join('');
+  } else el.innerHTML = list.map(function (i) { return tileHtml(i, opts); }).join('');
+}
+function drawGallery() {
+  var items = liveItems();
+  $('albums').innerHTML = meta.albums.map(function (a) {
+    var its = items.filter(function (i) { return i.album === a.id; }), c = its[its.length - 1];
+    return '<button class="album" data-album="' + a.id + '"><div class="cover">' + (c ? '<img class="thumb" src="' + thumbUrl(c.id) + '" alt="">' : icon('image')) + '</div><div class="albuminfo"><b>' + esc(a.name) + '</b><small>' + its.length + ' itens</small></div></button>';
+  }).join('');
+  var rec = sortItems(filterItems(items)).slice(0, 9);
+  renderGrid($('recent'), rec);
+  qa('.tab').forEach(function (t) { t.classList.toggle('active', t.textContent.trim() === galleryFilter); });
+}
+function drawAll() {
+  var list = sortItems(filterItems(liveItems()));
+  ctxIds = list.map(function (i) { return i.id; });
+  renderGrid($('allGrid'), list); $('allEmpty').style.display = list.length ? 'none' : 'block';
+}
+function drawFavs() {
+  var list = sortItems(liveItems().filter(function (i) { return i.fav; }));
+  ctxIds = list.map(function (i) { return i.id; });
+  renderGrid($('favGrid'), list); $('favEmpty').style.display = list.length ? 'none' : 'block';
+}
+function drawAlbum() {
+  var a = albumById(curAlbum); if (!a) { back(); return; }
+  $('albumTitle').textContent = a.name;
+  var list = sortItems(liveItems().filter(function (i) { return i.album === a.id; }));
+  ctxIds = list.map(function (i) { return i.id; });
+  renderGrid($('albumGrid'), list); $('albumEmpty').style.display = list.length ? 'none' : 'block';
+}
+function drawTrash() {
+  var list = meta.items.filter(function (i) { return i.trashed; }).sort(function (a, b) { return b.trashed - a.trashed; });
+  renderGrid($('trashGrid'), list); $('trashEmpty').style.display = list.length ? 'none' : 'block';
+}
+function drawSelect() {
+  var list = sortItems(liveItems()), box = $('selectGrid');
+  renderGrid(box, list, { check: true });
+  var n = Object.keys(selected).length; $('selTitle').textContent = n ? n + ' selecionados' : 'Selecionar itens';
+}
+function runGallerySearch() {
+  var q = ($('gallerySearchInput').value || '').trim().toLowerCase(), r = $('searchResults'), g = $('searchGrid');
+  if (!q) { r.textContent = 'Digite para buscar'; g.innerHTML = ''; return; }
+  var f = liveItems().filter(function (i) { return i.name.toLowerCase().indexOf(q) >= 0; });
+  var al = meta.albums.filter(function (a) { return a.name.toLowerCase().indexOf(q) >= 0; });
+  ctxIds = f.map(function (i) { return i.id; });
+  r.textContent = (f.length + al.length) ? f.length + ' arquivo(s) e ' + al.length + ' álbum(ns) encontrado(s)' : 'Nenhum resultado encontrado';
+  g.innerHTML = '';
+  renderGrid(g, f);
+  if (al.length) g.insertAdjacentHTML('afterbegin', '');
+}
+function setFilter(f, el) { galleryFilter = f; drawGallery(); if (topScreen() === 'allMedia') drawAll(); }
+window.setFilter = setFilter;
+function drawGallerySettings() {
+  toggleEl($('tgVideosFirst'), app.settings.videosFirst); toggleEl($('tgConfirmDel'), app.settings.confirmDelete); toggleEl($('tgShots'), app.settings.blockShots);
+  $('valSort').innerHTML = esc(SORT_NAMES[app.settings.sortBy]) + ' ' + icon('chevron-right');
+  $('valView').innerHTML = esc(VIEW_NAMES[app.settings.view]) + ' ' + icon('chevron-right');
+}
+async function drawStorage() {
+  var ph = 0, vd = 0;
+  meta.items.forEach(function (i) { if (i.type === 'video') vd += i.size; else ph += i.size; });
+  $('stUsed').textContent = fmtBytes(ph + vd);
+  $('stSplit').textContent = 'Fotos: ' + fmtBytes(ph) + ' · Vídeos: ' + fmtBytes(vd);
+  try { var s = await N.call('storage.info'); $('stFree').textContent = 'Espaço livre no aparelho: ' + fmtBytes(s.free); var tot = ph + vd + s.free; $('stBar').style.width = Math.min(100, Math.round((ph + vd) * 100 / Math.max(1, tot))) + '%'; } catch (e) { }
+}
+function pickAlbumModal(title, onPick) {
+  modalHtml('<h3>' + esc(title) + '</h3><select class="field" id="destAlbum">' + meta.albums.map(function (a) { return '<option value="' + a.id + '">' + esc(a.name) + '</option>'; }).join('') + '</select><div class="actions"><button class="secondary" id="mCancel">Cancelar</button><button class="primary" id="mOk">Mover</button></div>');
+  $('mCancel').onclick = closeModal; $('mOk').onclick = function () { var v = $('destAlbum').value; closeModal(); onPick(v); };
+}
+function modal(type) {
+  if (type === 'newAlbum') {
+    modalHtml('<h3>Criar álbum</h3><label class="label">Nome do álbum<input class="field" id="newAlbumName" placeholder="Ex.: Viagens"></label><div class="actions"><button class="secondary" id="mCancel">Cancelar</button><button class="primary" id="mOk">Criar álbum</button></div>');
+    $('mCancel').onclick = closeModal;
+    $('mOk').onclick = function () { var n = $('newAlbumName').value.trim(); if (!n) return; meta.albums.push({ id: uid('a'), name: n }); saveMeta(); closeModal(); drawGallery(); toast('Salvo'); };
+  } else if (type === 'albumOptions') {
+    var a = albumById(curAlbum);
+    modalHtml('<h3>Opções do álbum</h3><button class="row" id="mRen">' + icon('edit') + ' Renomear álbum</button>' + (curAlbum !== 'a0' ? '<button class="row danger" id="mDel">' + icon('trash') + ' Excluir álbum</button>' : '') + '<button class="secondary full" id="mCancel">Fechar</button>');
+    $('mCancel').onclick = closeModal;
+    $('mRen').onclick = function () {
+      modalHtml('<h3>Renomear álbum</h3><input class="field" id="fieldRenameAlbum" value="' + esc(a.name) + '"><div class="actions"><button class="secondary" id="mCancel">Cancelar</button><button class="primary" id="mOk">Salvar</button></div>');
+      $('mCancel').onclick = closeModal; $('mOk').onclick = function () { var n = $('fieldRenameAlbum').value.trim(); if (n) { a.name = n; saveMeta(); } closeModal(); drawAlbum(); };
+    };
+    if ($('mDel')) $('mDel').onclick = function () {
+      confirmBox('Excluir álbum?', 'As mídias deste álbum também serão removidas (vão para a lixeira).', 'Excluir álbum', function () {
+        meta.items.forEach(function (i) { if (i.album === curAlbum && !i.trashed) { i.trashed = Date.now(); i.fav = false; } });
+        meta.albums = meta.albums.filter(function (x) { return x.id !== curAlbum; }); saveMeta(); resetToGallery(); toast('Salvo');
+      });
+    };
+  } else if (type === 'mediaOptions') {
+    var it = itemById(curId);
+    modalHtml('<h3>Opções da mídia</h3><button class="row" id="mFav">' + icon('star') + ' ' + (it && it.fav ? 'Desfavoritar' : 'Favoritar') + '</button><button class="row" id="mDet">' + icon('info') + ' Detalhes</button><button class="row" id="mMove">' + icon('folder') + ' Mover para álbum</button><button class="row danger" id="mTrash">' + icon('trash') + ' Mover para lixeira</button><button class="secondary full" id="mCancel">Cancelar</button>');
+    $('mCancel').onclick = closeModal;
+    $('mFav').onclick = function () { closeModal(); toggleFav(curId); };
+    $('mDet').onclick = function () { closeModal(); go('mediaDetails'); };
+    $('mMove').onclick = function () { closeModal(); pickAlbumModal('Mover para álbum', function (v) { var x = itemById(curId); if (x) { x.album = v; saveMeta(); toast('Salvo'); } }); };
+    $('mTrash').onclick = function () { closeModal(); trashItems([curId], true); };
+  }
+}
+window.modal = modal;
+function resetToGallery() { stack = ['calendar']; stack.push('gallery'); showScreen('gallery'); enter('gallery', {}); }
+function toggleFav(id) {
+  var it = itemById(id); if (!it) return; it.fav = !it.fav; saveMeta(); toast(it.fav ? 'Favorito atualizado' : 'Removido dos favoritos');
+  if (topScreen() === 'photoViewer') $('photoFavTxt').textContent = it.fav ? 'Desfavoritar' : 'Favoritar';
+}
+function trashItems(ids, fromViewer) {
+  var go2 = function () {
+    ids.forEach(function (id) { var it = itemById(id); if (it) { it.trashed = Date.now(); it.fav = false; } });
+    saveMeta(); selected = {};
+    toast('Movido para a lixeira');
+    if (fromViewer) { var i = ctxIds.indexOf(curId); ctxIds = ctxIds.filter(function (x) { return ids.indexOf(x) < 0; }); if (ctxIds.length) { openMedia(ctxIds[Math.min(i, ctxIds.length - 1)], null, true); } else { back(); } }
+    else { var t = topScreen(); enter(t, { back: true }); }
+  };
+  if (app.settings.confirmDelete) confirmBox('Excluir itens?', ids.length > 1 ? 'Os itens serão movidos para a lixeira.' : 'O item será movido para a lixeira.', 'Mover para lixeira', go2); else go2();
+}
+async function deleteForever(ids) {
+  for (var i = 0; i < ids.length; i++) { try { await N.call('vault.delete', { id: ids[i] }); } catch (e) { } }
+  meta.items = meta.items.filter(function (x) { return ids.indexOf(x.id) < 0; }); saveMeta();
+}
+function purgeOld() {
+  var lim = Date.now() - 30 * 86400000, old = meta.items.filter(function (i) { return i.trashed && i.trashed < lim; }).map(function (i) { return i.id; });
+  if (old.length) deleteForever(old);
+}
+
+/* abrir mídia */
+function openMedia(id, ctx, replace) {
+  var it = itemById(id); if (!it) return;
+  curId = id;
+  if (ctx) ctxIds = ctx;
+  var target = it.type === 'video' ? 'videoPlayer' : 'photoViewer';
+  if (replace || topScreen() === 'photoViewer' || topScreen() === 'videoPlayer') { leave(topScreen()); replaceTop(target); } else go(target);
+}
+function drawPhoto() {
+  var it = itemById(curId); if (!it) return;
+  var box = $('photoContent'); box.classList.remove('expanded'); box.innerHTML = '<img src="' + mediaUrl(it.id) + '" alt="' + esc(it.name) + '" draggable="false">';
+  var i = ctxIds.indexOf(curId); $('photoTitle').textContent = ctxIds.length > 1 ? 'Foto ' + (i + 1) + ' de ' + ctxIds.length : 'Visualizar foto';
+  $('photoFavTxt').textContent = it.fav ? 'Desfavoritar' : 'Favoritar';
+  zoom = 1; tx = 0; ty = 0;
+}
+ENTER.photoViewer = function () { drawPhoto(); };
+var vid = null;
+ENTER.videoPlayer = function () {
+  var it = itemById(curId); if (!it) return;
+  $('videoContent').innerHTML = '<video id="vid" playsinline preload="metadata" src="' + mediaUrl(it.id) + '"></video>';
+  vid = $('vid'); $('videoTitle').textContent = it.name.length > 22 ? it.name.slice(0, 20) + '…' : it.name;
+  vid.addEventListener('timeupdate', function () { $('vidBar').style.width = (vid.duration ? vid.currentTime * 100 / vid.duration : 0) + '%'; $('vidTime').textContent = fmtTime(vid.currentTime) + ' / ' + fmtTime(vid.duration); });
+  vid.addEventListener('play', function () { $('vidPlay').innerHTML = icon('pause'); });
+  vid.addEventListener('pause', function () { $('vidPlay').innerHTML = icon('play'); });
+  vid.addEventListener('error', function () { toast('Não foi possível reproduzir este vídeo.'); });
+  $('vidPlay').innerHTML = icon('play'); $('vidBar').style.width = '0%';
+  vid.play().catch(function () { });
+};
+function stopVideo() {
+  var v = $('vid'); if (v) { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) { } }
+  vid = null; var p = $('videoPlayer'); if (p) p.classList.remove('fullscreen-video'); N.call('app.landscape', { on: false }).catch(function () { });
+}
+var zoom = 1, tx = 0, ty = 0;
+function applyZoom() { var im = qs('#photoContent img'); if (im) im.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + zoom + ')'; }
+function drawMediaDetails() {
+  var it = itemById(curId); if (!it) { back(); return; }
+  var al = albumById(it.album);
+  $('mdNameV').textContent = it.name; $('mdDate').textContent = fmtDate(dkey(new Date(it.added))) + ' ' + pad(new Date(it.added).getHours()) + ':' + pad(new Date(it.added).getMinutes());
+  $('mdAlbumV').textContent = al ? al.name : '—'; $('mdSize').textContent = fmtBytes(it.size) + (it.w ? ' · ' + it.w + '×' + it.h : '');
+  $('mdType').textContent = it.type === 'video' ? 'Vídeo' : 'Foto';
+}
+
+/* ---------- importação ---------- */
+var imp = { cancel: false, total: 0, done: 0, bytes: 0, totalBytes: 0, cur: 0 };
+async function startImport(albumId) {
+  var picks; try { picks = await N.call('pick.media'); } catch (e) { toast('Não foi possível abrir o seletor.'); return; }
+  if (!picks || !picks.length) return;
+  await importList(picks, albumId || curAlbum || 'a0');
+}
+async function importList(picks, albumId, quiet) {
+  imp = { cancel: false, total: picks.length, done: 0, bytes: 0, totalBytes: picks.reduce(function (s, p) { return s + (p.size || 0); }, 0), cur: 0 };
+  if (!quiet) { go('importProgress'); $('btnImDone').style.display = 'none'; $('btnImCancel').style.display = ''; $('imHint').textContent = ''; }
+  var added = [], kept = 0, deleted = 0, failed = 0;
+  for (var i = 0; i < picks.length && !imp.cancel; i++) {
+    var p = picks[i]; imp.cur = 0;
+    if (!quiet) { $('imFile').textContent = p.name; updImp(); }
+    try {
+      var r = await N.call('vault.import', { uri: p.uri, name: p.name, size: p.size, mime: p.mime, del: !!app.settings.deleteOriginal, idx: i });
+      var it = { id: r.id, name: r.name || p.name, type: r.type, mime: p.mime, size: r.size, w: r.w || 0, h: r.h || 0, added: Date.now() + i, album: albumId, fav: false, trashed: 0 };
+      meta.items.push(it); added.push(it); imp.done++; imp.bytes += (p.size || r.size); if (r.deleted) deleted++; else kept++;
+    } catch (e) { if (e.code === 'CANCELED') { imp.cancel = true; } else failed++; }
+    if (!quiet) updImp();
+  }
+  saveMeta();
+  var res = { added: added.length, kept: kept, deleted: deleted, failed: failed, canceled: imp.cancel };
+  if (quiet) return res;
+  $('btnImCancel').style.display = 'none'; $('btnImDone').style.display = '';
+  $('imHint').textContent = 'Importação concluída: ' + added.length + ' arquivo(s) adicionado(s).' + (failed ? ' ' + failed + ' falharam.' : '') + (app.settings.deleteOriginal ? (deleted ? ' ' + deleted + ' original(is) removido(s) do telefone.' : ' Os originais foram mantidos.') : '');
+  $('imBar').style.width = '100%';
+  toast('Arquivos adicionados');
+  return res;
+}
+function updImp() {
+  var b = imp.bytes + imp.cur;
+  $('imBar').style.width = (imp.totalBytes ? Math.min(100, Math.round(b * 100 / imp.totalBytes)) : Math.round(imp.done * 100 / imp.total)) + '%';
+  $('imText').textContent = (Math.min(imp.total, imp.done + 1)) + ' de ' + imp.total + ' arquivos · ' + fmtBytes(b) + ' de ' + fmtBytes(imp.totalBytes);
+}
+evHandlers.prog = function (p) {
+  if (p.kind === 'imp') { imp.cur = p.bytes || 0; if (topScreen() === 'importProgress') updImp(); if (mode === 'share') shareProg(p); }
+  else if (p.kind === 'bk') bkProg(p);
+  else if (p.kind === 'rs') rsProg(p);
+};
+
+/* ---------- modo "receber do Compartilhar" ---------- */
+var shareState = { names: [] };
+function shareProg(p) {
+  var set = function (id, cls) { var e = $(id); if (e) e.className = cls || ''; };
+  if (p.phase === 'copy') { set('stepCopy', 'step-active'); set('stepVerify', ''); set('stepDelete', ''); }
+  else if (p.phase === 'verify') { set('stepCopy', 'step-done'); set('stepVerify', 'step-active'); set('stepDelete', ''); }
+  else if (p.phase === 'delete') { set('stepCopy', 'step-done'); set('stepVerify', 'step-done'); set('stepDelete', 'step-active'); }
+  if (p.total) $('shareReceiveProgress').style.width = Math.min(100, Math.round(((shareState.doneBytes || 0) + (p.bytes || 0)) * 100 / p.total)) + '%';
+}
+async function shareMode() {
+  document.body.classList.add('sharemode');
+  qa('.screen').forEach(function (x) { x.classList.remove('active'); });
+  var sr = $('shareReceive'); sr.classList.add('active');
+  $('shareReceiveDone').style.display = 'none'; $('shareReceiveError').style.display = 'none'; $('shareReceiveCard').style.display = '';
+  var info; try { info = await N.call('share.info'); } catch (e) { info = { files: [] }; }
+  var files = info.files || [];
+  if (!files.length || !app.settings.phoneGallery) { $('shareReceiveCard').style.display = 'none'; $('shareReceiveError').style.display = 'block'; qs('#shareReceiveError h2').textContent = 'Não foi possível receber os arquivos.'; addShareBack($('shareReceiveError')); return; }
+  $('shareReceiveTitle').textContent = 'Salvando ' + files.length + (files.length === 1 ? ' arquivo...' : ' arquivos...');
+  var card = $('shareReceiveCard'); qa('.receive-file', card).forEach(function (x) { x.remove(); });
+  var steps = qs('.receive-steps', card);
+  files.forEach(function (f, i) { steps.insertAdjacentHTML('beforebegin', '<div class="receive-file" id="receiveFile0' + (i + 1) + '">' + esc(f.name) + ' <span>' + fmtBytes(f.size || 0) + '</span></div>'); });
+  $('shareReceiveProgress').style.width = '0%';
+  var total = files.reduce(function (s, f) { return s + (f.size || 0); }, 0); shareState.doneBytes = 0; shareState.total = total;
+  evHandlers.prog = function (p) { if (p.kind === 'imp') { p.total = total; shareProg(p); } };
+  var res = await importList(files, 'a0', true);
+  $('shareReceiveCard').style.display = 'none';
+  if (res.added === files.length && res.failed === 0) {
+    var d = $('shareReceiveDone'); qs('h2', d).textContent = app.settings.deleteOriginal ? (res.deleted === res.added ? 'Concluído. Original removido do telefone' : 'Concluído. Não foi possível remover o original do telefone') : 'Concluído. Original mantido no telefone';
+    d.style.display = 'block'; addShareBack(d);
+  } else {
+    var er = $('shareReceiveError'); qs('h2', er).textContent = 'Não foi possível verificar a cópia. O original foi mantido.'; er.style.display = 'block'; addShareBack(er);
+  }
+}
+function addShareBack(box) {
+  if (qs('button', box)) { qs('button', box).onclick = function () { N.call('app.finish').catch(function () { }); }; return; }
+  box.insertAdjacentHTML('beforeend', '<button class="primary" id="btnShareBack2">Voltar</button>'); $('btnShareBack2').onclick = function () { N.call('app.finish').catch(function () { }); };
+}
+
+/* ---------- permissões ---------- */
+async function drawPermissions() {
+  var s = {}; try { s = await N.call('perm.status'); } catch (e) { }
+  function pill(rowId, ok) {
+    var p = qs('.status-pill', $(rowId)); if (!p) return; p.textContent = ok ? 'Permitido' : 'Não permitido'; p.className = 'status-pill ' + (ok ? 'allowed' : 'denied');
+  }
+  pill('rowAllowFiles', !!(s.allFiles || s.media)); pill('rowDeleteFiles', !!s.allFiles); pill('rowShareFiles', !!s.share);
+  $('btnAllowFiles').textContent = (s.allFiles || s.media) ? 'Ajustar' : 'Permitir'; $('btnDeleteFiles').textContent = s.allFiles ? 'Ajustar' : 'Permitir'; $('btnShareFiles').textContent = s.share ? 'Desativar' : 'Permitir';
+}
+
+/* ---------- backup (Google Drive) ---------- */
+var drive = { connected: false, email: null };
+async function refreshDrive() { try { drive = await N.call('drive.status'); } catch (e) { drive = { connected: false }; } }
+async function drawBackup() {
+  await refreshDrive();
+  $('driveStatus').textContent = drive.connected ? 'CONECTADO' : 'NÃO CONECTADO';
+  $('driveAccountTxt').textContent = drive.connected ? (drive.email || 'Conta Google conectada') : 'Nenhuma conta Google conectada.';
+  $('btnDriveConnect').textContent = drive.connected ? 'Gerenciar conta' : 'Conectar ao Google Drive';
+  $('backupMsg').textContent = 'Último backup: ' + (app.lastBackup ? fmtDate(dkey(new Date(app.lastBackup.t))) + ' ' + pad(new Date(app.lastBackup.t).getHours()) + ':' + pad(new Date(app.lastBackup.t).getMinutes()) : 'nunca');
+  toggleEl($('tgAutoBackup'), app.settings.autoBackup); toggleEl($('tgIncVideos'), app.settings.incVideos); toggleEl($('tgIncPhotos'), app.settings.incPhotos);
+}
+function drawAccount() {
+  $('acctEmail').textContent = drive.email || '—';
+  $('acctUsage').textContent = 'Usado por este backup: ' + (app.lastBackup ? fmtBytes(app.lastBackup.bytes) : '—');
+  $('acctLast').textContent = 'Último backup: ' + (app.lastBackup ? fmtDate(dkey(new Date(app.lastBackup.t))) : 'nunca');
+}
+async function connectDrive() {
+  try { var r = await N.call('drive.signIn'); drive = { connected: true, email: r.email }; toast('Conta conectada'); drawBackup(); }
+  catch (e) { infoBox('Não foi possível conectar', e.message || 'Tente novamente.'); }
+}
+var bk = { running: false, paused: false };
+async function runBackup(silent) {
+  await saveMetaNow(); await saveAppNow();
+  if (!silent) { go('backupProgress'); $('bkFile').textContent = 'Preparando...'; $('bkBar').style.width = '0%'; $('bkText').textContent = ''; $('btnBkPause').textContent = 'Pausar'; }
+  bk.running = true; bk.silent = !!silent; bk.paused = false;
+  try {
+    var r = await N.call('drive.backup', { wifiOnly: !silent ? $('bkWifi').checked : true, incPhotos: app.settings.incPhotos, incVideos: app.settings.incVideos, replace: !!bk.replace });
+    bk.running = false; bk.replace = false;
+    app.lastBackup = { t: Date.now(), files: r.files, bytes: r.bytes }; app.dirty = false; saveApp();
+    if (silent) { toast('Backup automático concluído'); return; }
+    $('bdDate').textContent = fmtDate(dkey(new Date())) + ' · ' + pad(new Date().getHours()) + ':' + pad(new Date().getMinutes());
+    $('bdInfo').textContent = r.files + ' arquivos · ' + fmtBytes(r.bytes);
+    stack = stack.filter(function (x) { return x !== 'backupProgress'; }); go('backupDone');
+  } catch (e) {
+    bk.running = false;
+    if (silent) return;
+    if (e.code === 'CANCELED') { stack = stack.filter(function (x) { return x !== 'backupProgress'; }); showScreen(topScreen()); enter(topScreen(), { back: true }); return; }
+    if (e.code === 'REMOTE_EXISTS') {
+      stack = stack.filter(function (x) { return x !== 'backupProgress'; }); showScreen(topScreen());
+      confirmBox('Já existe um backup', 'Há um backup de outra galeria nesta conta. Substituir apaga aquele backup. Para recuperá-lo, use "Localizar backup para recuperar".', 'Substituir', function () { bk.replace = true; runBackup(false); });
+      return;
+    }
+    var msgs = { NO_WIFI: 'Sem Wi-Fi. Conecte-se ao Wi-Fi ou desmarque "Somente no Wi-Fi".', NO_NET: 'Sem conexão com a internet.', QUOTA: 'Espaço insuficiente no Google Drive.', AUTH: 'Conta desconectada. Conecte a conta Google novamente.' };
+    $('beMsg').textContent = 'Não foi possível concluir o backup.'; $('beDetail').textContent = msgs[e.code] || (e.message || 'Erro desconhecido.');
+    stack = stack.filter(function (x) { return x !== 'backupProgress'; }); go('backupError');
+  }
+}
+function bkProg(p) {
+  if (bk.silent) return;
+  $('bkFile').textContent = 'Arquivo atual: ' + (p.file || '');
+  var pct = p.totalBytes ? Math.min(100, Math.round(p.bytes * 100 / p.totalBytes)) : 0; $('bkBar').style.width = pct + '%';
+  $('bkText').textContent = p.done + ' de ' + p.total + ' arquivos · ' + fmtBytes(p.bytes) + ' de ' + fmtBytes(p.totalBytes);
+}
+function startBackupFlow() {
+  if (!drive.connected) { infoBox('Conecte uma conta Google', 'Conecte sua conta antes de fazer o backup.'); return; }
+  if (!app.hasBackupPass) { go('backupPassword'); return; }
+  runBackup(false);
+}
+function maybeAutoBackup() {
+  if (!app.settings.autoBackup || !drive.connected || !app.hasBackupPass || !app.dirty || bk.running) return;
+  runBackup(true);
+}
+function strength() { var v = $('backupPass1').value; $('strengthLabel').textContent = 'Força da senha: ' + (v.length < 6 ? 'Fraca' : (v.length < 10 || !/\d/.test(v) || !/[A-Za-z]/.test(v)) ? 'Média' : 'Forte'); }
+async function saveBackupPassword() {
+  var a = $('backupPass1').value, b = $('backupPass2').value;
+  if (a.length < 6) { toast('Use ao menos 6 caracteres.'); return; }
+  if (a !== b) { toast('As senhas são diferentes.'); return; }
+  if (!$('backupUnderstand').checked) { toast('Marque "Entendi".'); return; }
+  try { await N.call('backup.setPassword', { password: a }); app.hasBackupPass = true; saveApp(); toast('Salvo'); stack.pop(); runBackup(false); }
+  catch (e) { toast('Erro ao salvar a senha.'); }
+}
+var restoreInfo = null;
+async function findRestore() {
+  if (!drive.connected) { infoBox('Conecte uma conta Google', 'Conecte sua conta para localizar os backups.'); return; }
+  try { restoreInfo = await N.call('drive.list'); } catch (e) { infoBox('Não foi possível consultar', e.message || 'Tente novamente.'); return; }
+  if (!restoreInfo || !restoreInfo.found) { infoBox('Nenhum backup encontrado', 'Não há backup desta galeria na conta conectada.'); return; }
+  go('restoreList');
+}
+function drawRestoreList() {
+  var r = restoreInfo; if (!r) { $('restoreOptions').innerHTML = ''; return; }
+  $('restoreOptions').innerHTML = '<label class="choice"><input type="radio" name="restore" value="0" checked> ' + esc(fmtDate(dkey(new Date(r.date)))) + ' · ' + fmtBytes(r.bytes) + ' · ' + r.photos + ' fotos · ' + r.videos + ' vídeos</label>';
+}
+function startRestoreFlow() {
+  var go2 = function () { go('restorePassword'); };
+  if (liveItems().length) confirmBox('Substituir a galeria atual?', 'Esta galeria já tem arquivos. Restaurar vai substituí-los pelo conteúdo do backup.', 'Substituir', go2); else go2();
+}
+async function runRestore() {
+  var pass = $('restorePass').value;
+  if (!pass) { $('restorePassError').textContent = 'Digite a senha.'; return; }
+  $('restorePassError').textContent = '';
+  go('restoreProgress'); $('rsBar').style.width = '0%'; $('rsText').textContent = '';
+  try {
+    var r = await N.call('drive.restore', { password: pass });
+    await loadAll(); app.hasBackupPass = true; app.lastBackup = { t: Date.now(), files: r.items, bytes: r.bytes }; app.dirty = false; saveApp();
+    $('rdInfo').textContent = r.albums + ' álbuns · ' + r.photos + ' fotos · ' + r.videos + ' vídeos'; $('rdSkip').textContent = r.skipped + ' itens ignorados por duplicidade';
+    stack = stack.filter(function (x) { return x !== 'restoreProgress' && x !== 'restorePassword'; }); go('restoreDone');
+  } catch (e) {
+    stack = stack.filter(function (x) { return x !== 'restoreProgress'; }); showScreen('restorePassword'); stack.push('restorePassword'); stack = stack.filter(function (x, i, a) { return a.indexOf(x) === i; });
+    if (e.code === 'BAD_PASS') $('restorePassError').textContent = 'Senha incorreta. Tente novamente.';
+    else if (e.code === 'CANCELED') { back(); }
+    else $('restorePassError').textContent = e.message || 'Erro ao restaurar.';
+  }
+}
+function rsProg(p) {
+  $('rsFile').textContent = p.phase === 'files' ? 'Restaurando fotos e vídeos...' : 'Preparando...';
+  var pct = p.total ? Math.min(100, Math.round(p.done * 100 / p.total)) : 0; $('rsBar').style.width = pct + '%'; $('rsText').textContent = pct + '% · ' + p.done + ' de ' + p.total + ' itens';
+}
+
+/* ---------- ligações dos botões ---------- */
+function on(id, ev, fn) { var e = $(id); if (e) e.addEventListener(ev, fn); }
+function delegate(rootId, sel, fn) {
+  var r = $(rootId); if (!r) return;
+  r.addEventListener('click', function (e) { var t = e.target.closest(sel); if (t && r.contains(t)) fn(t, e); });
+}
+function wire() {
+  /* calendário */
+  on('btnPreviousMonth', 'click', function () { cur = new Date(cur.getFullYear(), cur.getMonth() - 1, 1); drawCalendar(); });
+  on('btnNextMonth', 'click', function () { cur = new Date(cur.getFullYear(), cur.getMonth() + 1, 1); drawCalendar(); });
+  on('btnToday', 'click', function () { sel = new Date(); cur = new Date(sel.getFullYear(), sel.getMonth(), 1); drawCalendar(); });
+  on('navMonth', 'click', function () { stack = ['calendar']; showScreen('calendar'); drawCalendar(); });
+  on('navAgenda', 'click', function () { go('agenda'); });
+  on('navReminders', 'click', function () { go('reminders'); });
+  delegate('days', '.day', function (b) {
+    var d = parseKey(b.getAttribute('data-k'));
+    if (d.getMonth() !== cur.getMonth()) { cur = new Date(d.getFullYear(), d.getMonth(), 1); }
+    sel = d; tapN = 0; drawCalendar();
+  });
+  var tapN = 0, tapT = 0;
+  on('dayDetail', 'click', function (e) {
+    var ev = e.target.closest('.evline');
+    if (ev) { openEvent(ev.getAttribute('data-id'), dkey(sel)); return; }
+    if (isGestureDay(sel)) { tapN++; clearTimeout(tapT); tapT = setTimeout(function () { tapN = 0; }, 4000); if (tapN >= (app.gesture.taps || 7)) { tapN = 0; tryOpenGallery(); } } else tapN = 0;
+  });
+  var dots = 0, dotT = 0;
+  on('secretDot', 'click', function () {
+    dots++; clearTimeout(dotT); dotT = setTimeout(function () { dots = 0; }, 3000);
+    if (dots >= 5) {
+      dots = 0;
+      if (app.sec.hasPin && !advOK) askPin('Confirmar identidade', 'Digite seu PIN para continuar.', function () { advOK = true; go('advanced'); });
+      else go('advanced');
+    }
+  });
+  /* evento */
+  on('btnSaveEvent', 'click', saveEvent);
+  on('btnEditEvent', 'click', function () { editingId = detailEv; go('eventForm', { keep: true }); });
+  on('btnDeleteEvent', 'click', function () {
+    confirmBox('Excluir evento?', 'Este evento será removido do calendário.', 'Excluir evento', function () {
+      app.events = app.events.filter(function (e) { return e.id !== detailEv; }); saveApp(); scheduleReminders(); stack = ['calendar']; showScreen('calendar'); drawCalendar(); toast('Evento excluído');
+    });
+  });
+  ['agendaList', 'remindersList', 'evSearchResults'].forEach(function (id) { delegate(id, '.evline', function (t) { openEvent(t.getAttribute('data-id'), t.getAttribute('data-d')); }); });
+  on('btnAddReminder', 'click', function () { go('eventForm'); });
+  on('evSearchInput', 'input', runEventSearch);
+  delegate('yearGrid', '.monthtile', function (t) { var m = +t.getAttribute('data-m'); cur = new Date(cur.getFullYear(), m, 1); sel = new Date(cur); stack = ['calendar']; showScreen('calendar'); drawCalendar(); });
+  /* calendários */
+  delegate('calList', '.row', function (t) {
+    if (t.id === 'btnNewCal') { $('calendarName').value = ''; go('addCalendar'); return; }
+    var c = calById(t.getAttribute('data-cal')); if (c) { c.on = !c.on; saveApp(); drawCalendars(); }
+  });
+  on('btnAddCalendar', 'click', function () { var n = $('calendarName').value.trim(); if (!n) { toast('Informe o nome do calendário.'); return; } app.calendars.push({ id: uid('c'), name: n, color: $('calendarColor').value, on: true }); saveApp(); toast('Calendário adicionado'); back(); });
+  /* configurações convencionais */
+  delegate('weekOpts', '.row', function (t) { app.settings.weekStart = +t.getAttribute('data-v'); saveApp(); setChoiceIcons($('weekOpts'), app.settings.weekStart); });
+  bindToggle('rowAlerts', 'tgAlerts', 'alerts', async function (nv) { if (nv) { try { await N.call('perm.notif'); } catch (e) { } } setTimeout(scheduleReminders, 50); });
+  bindToggle('rowSound', 'tgSound', 'sound', function () { setTimeout(scheduleReminders, 50); });
+  bindToggle('rowVibrate', 'tgVibrate', 'vibrate', function () { setTimeout(scheduleReminders, 50); });
+  on('rowDark', 'click', function () { toast('Só o tema escuro está disponível.'); toggleEl($('tgDark'), true); });
+  on('rowEventColor', 'click', function () { go('eventColor'); });
+  delegate('swatches', 'button', function (t) { tmpColor = t.getAttribute('data-c'); qa('#swatches button').forEach(function (b) { b.style.outline = b === t ? '3px solid white' : 'none'; }); });
+  on('btnSaveColor', 'click', function () { app.settings.eventColor = tmpColor || app.settings.eventColor; document.documentElement.style.setProperty('--blue', app.settings.eventColor); saveApp(); toast('Salvo'); back(); });
+  on('rowLang', 'click', function () { go('languageOptions'); });
+  on('rowDateFmt', 'click', function () { go('dateFormatOptions'); });
+  [['languageOptions', function () { app.settings.lang = tmpVal; }], ['dateFormatOptions', function () { app.settings.dateFmt = tmpVal; }], ['sortOptions', function () { app.settings.sortBy = tmpVal; }], ['viewOptions', function () { app.settings.view = tmpVal; }]].forEach(function (pair) {
+    var id = pair[0], sec = $(id);
+    delegate(id, '.choice', function (t) { tmpVal = t.getAttribute('data-v'); setChoiceIcons(sec, tmpVal); });
+    var save = qs('.primary', sec); if (save) save.addEventListener('click', function () { if (tmpVal == null) { back(); return; } pair[1](); saveApp(); toast('Salvo'); back(); });
+  });
+  /* avançadas */
+  on('rowStorageAdvanced', 'click', function () { go('storageSettings'); });
+  on('rowPermissionsAdvanced', 'click', function () { go('permissions'); });
+  on('rowSharePrefsAdvanced', 'click', function () { go('sharePrefs'); });
+  on('rowStorageMenu', 'click', function () { go('storageSettings'); });
+  on('rowStorageGallerySettings', 'click', function () { go('storageSettings'); });
+  on('btnSaveAccess', 'click', saveAccess);
+  on('rowDynIcon', 'click', function () { app.settings.dynIcon = app.settings.dynIcon === false; toggleEl($('tgDynIcon'), app.settings.dynIcon); saveApp(); N.call('icon.update', { dyn: app.settings.dynIcon }).catch(function () { }); });
+  on('btnSaveSecurity', 'click', function () {
+    var v = $('pinField').value;
+    if (!v) { go('pinCreate'); return; }
+    if (!/^\d{4,8}$/.test(v)) { toast('Use de 4 a 8 dígitos.'); return; }
+    var run = async function () { await savePinFlow(v); $('pinField').value = ''; toast('PIN salvo'); };
+    if (app.sec.hasPin) askPin('Confirmar PIN atual', 'Digite o PIN atual para trocar.', run); else run();
+  });
+  on('rowBio', 'click', async function () {
+    var nv = !app.settings.bio;
+    if (nv) { try { var r = await N.call('bio.prompt'); if (!r.ok) return; } catch (e) { toast('Biometria não disponível neste aparelho.'); return; } }
+    app.settings.bio = nv; toggleEl($('tgBio'), nv); saveApp();
+  });
+  bindToggle('rowLockExit', 'tgLockExit', 'lockOnExit');
+  /* PIN */
+  on('keypad', 'click', function (e) { var b = e.target.closest('button'); if (b) pinDigit(b.getAttribute('data-k')); });
+  on('newPin', 'focus', function () { pinTarget = 'newPin'; }); on('confirmPin', 'focus', function () { pinTarget = 'confirmPin'; });
+  on('btnSavePin', 'click', function () { pinVerified = false; saveNewPin(); });
+  on('btnUnlock', 'click', async function () {
+    var r = await verifyPin($('lockPin').value); $('lockPin').value = '';
+    if (r.ok) openGallery(); else if (r.locked) go('lockedOut'); else $('lockMsg').textContent = 'PIN incorreto · restam ' + r.left + ' tentativas';
+  });
+  on('btnLockBio', 'click', async function () { if (!app.settings.bio) { toast('Ative a biometria nas configurações.'); return; } try { var b = await N.call('bio.prompt'); if (b.ok) openGallery(); } catch (e) { toast('Biometria não disponível.'); } });
+  on('btnLockedBack', 'click', function () { if (lockLeft() > 0) { stack = ['calendar']; showScreen('calendar'); } else back(); });
+  /* galeria – preferências */
+  bindToggle('rowVideosFirst', 'tgVideosFirst', 'videosFirst');
+  bindToggle('rowConfirmDel', 'tgConfirmDel', 'confirmDelete');
+  bindToggle('rowShots', 'tgShots', 'blockShots', function (nv) { N.call('app.secure', { on: nv }).catch(function () { }); });
+  on('rowSort', 'click', function () { go('sortOptions'); }); on('rowView', 'click', function () { go('viewOptions'); });
+  on('btnClearCache', 'click', function () { confirmBox('Limpar cache?', 'Somente arquivos temporários serão removidos.', 'Limpar cache', async function () { try { await N.call('cache.clear'); } catch (e) { } toast('Cache limpo'); drawStorage(); }); });
+  /* galeria */
+  delegate('albums', '.album', function (t) { curAlbum = t.getAttribute('data-album'); go('albumDetail'); });
+  ['recent', 'allGrid', 'favGrid', 'albumGrid', 'searchGrid'].forEach(function (id) {
+    delegate(id, '[data-id]', function (t) {
+      var ids = id === 'recent' ? sortItems(filterItems(liveItems())).slice(0, 9).map(function (i) { return i.id; }) : ctxIds;
+      openMedia(t.getAttribute('data-id'), ids);
+    });
+  });
+  delegate('trashGrid', '[data-id]', function (t) {
+    trashSelId = t.getAttribute('data-id'); var it = itemById(trashSelId); if (!it) return;
+    modalHtml('<h3>' + esc(it.name) + '</h3><button class="row" id="mRest">Restaurar</button><button class="row danger" id="mDelF">Excluir definitivamente</button><button class="secondary full" id="mCancel">Cancelar</button>');
+    $('mCancel').onclick = closeModal;
+    $('mRest').onclick = function () { it.trashed = 0; if (!albumById(it.album)) it.album = 'a0'; saveMeta(); closeModal(); drawTrash(); toast('Restaurado'); };
+    $('mDelF').onclick = function () { closeModal(); confirmBox('Excluir definitivamente?', 'Esta mídia não poderá ser recuperada.', 'Excluir', async function () { await deleteForever([it.id]); drawTrash(); }); };
+  });
+  on('btnEmptyTrash', 'click', function () {
+    var ids = meta.items.filter(function (i) { return i.trashed; }).map(function (i) { return i.id; });
+    if (!ids.length) { toast('A lixeira está vazia.'); return; }
+    confirmBox('Esvaziar lixeira?', 'Os arquivos serão excluídos definitivamente.', 'Esvaziar', async function () { await deleteForever(ids); drawTrash(); toast('Lixeira esvaziada'); });
+  });
+  on('gallerySearchInput', 'input', runGallerySearch);
+  on('filePicker', 'click', function (e) { e.preventDefault(); startImport(curAlbum); });
+  on('btnImportDone', 'click', function () { stack = ['calendar', 'gallery']; showScreen('gallery'); enter('gallery', {}); });
+  on('btnImCancel', 'click', function () { confirmBox('Cancelar importação?', 'Os arquivos já importados permanecem na galeria.', 'Cancelar importação', function () { imp.cancel = true; N.call('vault.cancel').catch(function () { }); }); });
+  on('btnImDone', 'click', function () { stack = ['calendar', 'gallery']; if (curAlbum && topScreen() !== 'gallery') { } showScreen('gallery'); enter('gallery', {}); });
+  /* seleção */
+  delegate('selectGrid', '[data-id]', function (t) { var id = t.getAttribute('data-id'); if (selected[id]) delete selected[id]; else selected[id] = true; drawSelect(); });
+  on('btnSelAll', 'click', function () { liveItems().forEach(function (i) { selected[i.id] = true; }); drawSelect(); });
+  on('btnSelFav', 'click', function () { var ids = Object.keys(selected); if (!ids.length) { toast('Selecione ao menos um item.'); return; } ids.forEach(function (id) { var i = itemById(id); if (i) i.fav = true; }); saveMeta(); toast('Itens adicionados aos favoritos'); });
+  on('btnSelMove', 'click', function () { var ids = Object.keys(selected); if (!ids.length) { toast('Selecione ao menos um item.'); return; } pickAlbumModal('Mover para álbum', function (v) { ids.forEach(function (id) { var i = itemById(id); if (i) i.album = v; }); saveMeta(); selected = {}; drawSelect(); toast('Salvo'); }); });
+  on('btnSelDelete', 'click', function () { var ids = Object.keys(selected); if (!ids.length) { toast('Selecione ao menos um item.'); return; } trashItems(ids, false); });
+  /* visualizador */
+  on('btnPhotoFav', 'click', function () { toggleFav(curId); });
+  on('btnPhotoMore', 'click', function () { modal('mediaOptions'); });
+  on('btnMdTrash', 'click', function () { trashItems([curId], false); setTimeout(function () { if (topScreen() === 'mediaDetails') { stack = ['calendar', 'gallery']; showScreen('gallery'); enter('gallery', {}); } }, 0); });
+  on('mdName', 'click', function () {
+    var it = itemById(curId); if (!it) return;
+    modalHtml('<h3>Editar nome</h3><input class="field" id="mediaNewName" value="' + esc(it.name) + '"><div class="actions"><button class="secondary" id="mCancel">Cancelar</button><button class="primary" id="mOk">Salvar</button></div>');
+    $('mCancel').onclick = closeModal; $('mOk').onclick = function () { var n = $('mediaNewName').value.trim(); if (n) { it.name = n; saveMeta(); } closeModal(); drawMediaDetails(); };
+  });
+  on('mdAlbum', 'click', function () { pickAlbumModal('Álbum', function (v) { var it = itemById(curId); if (it) { it.album = v; saveMeta(); drawMediaDetails(); } }); });
+  on('vidPlay', 'click', function () { if (vid) { if (vid.paused) vid.play(); else vid.pause(); } });
+  on('vidBack', 'click', function () { if (vid) vid.currentTime = Math.max(0, vid.currentTime - 10); });
+  on('vidFwd', 'click', function () { if (vid) vid.currentTime = Math.min(vid.duration || 0, vid.currentTime + 10); });
+  on('vidProgress', 'click', function (e) { if (vid && vid.duration) { var r = this.getBoundingClientRect(); vid.currentTime = vid.duration * Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); } });
+  on('vidFull', 'click', function () { var p = $('videoPlayer'), on2 = !p.classList.contains('fullscreen-video'); p.classList.toggle('fullscreen-video', on2); N.call('app.landscape', { on: on2 }).catch(function () { }); });
+  /* gestos do visualizador de foto */
+  var pc = $('photoContent'), sx = 0, sy = 0, st = 0, lastTap = 0, pinch = 0, pz = 1;
+  pc.addEventListener('touchstart', function (e) {
+    if (e.touches.length === 2) { pinch = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY); pz = zoom; }
+    else { sx = e.touches[0].clientX; sy = e.touches[0].clientY; st = Date.now(); }
+  }, { passive: true });
+  pc.addEventListener('touchmove', function (e) {
+    if (e.touches.length === 2 && pinch) { var d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY); zoom = Math.min(5, Math.max(1, pz * d / pinch)); applyZoom(); }
+    else if (zoom > 1 && e.touches.length === 1) { tx += e.touches[0].clientX - sx; ty += e.touches[0].clientY - sy; sx = e.touches[0].clientX; sy = e.touches[0].clientY; applyZoom(); }
+  }, { passive: true });
+  pc.addEventListener('touchend', function (e) {
+    if (pinch) { pinch = 0; if (zoom < 1.05) { zoom = 1; tx = 0; ty = 0; applyZoom(); } return; }
+    var c = e.changedTouches[0], dx = c.clientX - sx, dy = c.clientY - sy, dt = Date.now() - st;
+    if (zoom === 1 && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5 && dt < 600) {
+      var i = ctxIds.indexOf(curId), n = ctxIds[i + (dx < 0 ? 1 : -1)]; if (n) openMedia(n, null, true); return;
+    }
+    if (Math.abs(dx) < 10 && Math.abs(dy) < 10) {
+      var now = Date.now();
+      if (now - lastTap < 300) { zoom = zoom > 1 ? 1 : 2.5; tx = 0; ty = 0; applyZoom(); lastTap = 0; }
+      else { lastTap = now; setTimeout(function () { if (lastTap && Date.now() - lastTap >= 290 && zoom === 1) { pc.classList.toggle('expanded'); lastTap = 0; } }, 300); }
+    }
+  });
+  pc.addEventListener('click', function (e) { if (e.pointerType === 'mouse') pc.classList.toggle('expanded'); });
+  /* permissões e envio pela galeria do telefone */
+  on('btnBackPermissions', 'click', function () { if (app.firstRun) { finishFirstRun(); } else back(); });
+  on('btnContinuePermissions', 'click', function () { if (app.firstRun) finishFirstRun(); else back(); });
+  on('btnAllowFiles', 'click', function () { N.call('perm.requestAll').catch(function () { }); });
+  on('btnDeleteFiles', 'click', function () { N.call('perm.requestAll').catch(function () { }); });
+  on('btnShareFiles', 'click', async function () { app.settings.phoneGallery = !app.settings.phoneGallery; await N.call('share.setEnabled', { on: app.settings.phoneGallery }).catch(function () { }); saveApp(); drawPermissions(); });
+  on('btnAndroidSettings', 'click', function () { N.call('perm.openSettings').catch(function () { }); });
+  on('btnBackSharePrefs', 'click', function () { back(); });
+  on('rowAllowPhoneGallery', 'click', async function () { app.settings.phoneGallery = !app.settings.phoneGallery; toggleEl($('togglePhoneGallery'), app.settings.phoneGallery); await N.call('share.setEnabled', { on: app.settings.phoneGallery }).catch(function () { }); saveApp(); });
+  on('rowDeletePhoneOriginal', 'click', async function () {
+    var nv = !app.settings.deleteOriginal;
+    if (nv) { var s = {}; try { s = await N.call('perm.status'); } catch (e) { } if (!s.allFiles) { toast('Permita o acesso a todos os arquivos para apagar originais.'); N.call('perm.requestAll').catch(function () { }); return; } }
+    app.settings.deleteOriginal = nv; toggleEl($('toggleDeleteOriginal'), nv); saveApp();
+  });
+  on('btnReceiveBack', 'click', function () { N.call('app.finish').catch(function () { }); });
+  /* backup */
+  on('btnDriveConnect', 'click', function () { if (drive.connected) go('driveAccount'); else connectDrive(); });
+  on('btnBackupNow', 'click', startBackupFlow);
+  on('btnRestoreFind', 'click', findRestore);
+  bindToggle('rowWifiAuto', 'tgAutoBackup', 'autoBackup'); bindToggle('rowIncVideos', 'tgIncVideos', 'incVideos'); bindToggle('rowIncPhotos', 'tgIncPhotos', 'incPhotos');
+  on('btnSaveBkPass', 'click', saveBackupPassword); on('backupPass1', 'input', strength);
+  on('btnBkPause', 'click', function () { bk.paused = !bk.paused; N.call('drive.pause', { on: bk.paused }).catch(function () { }); $('btnBkPause').textContent = bk.paused ? 'Continuar' : 'Pausar'; });
+  on('btnBkCancel', 'click', function () { confirmBox('Cancelar backup?', 'Os arquivos já enviados permanecem no Drive.', 'Cancelar backup', function () { N.call('drive.cancel').catch(function () { }); }); });
+  on('btnBdOk', 'click', function () { stack = stack.filter(function (x) { return x !== 'backupDone'; }); showScreen(topScreen()); enter(topScreen(), { back: true }); });
+  on('btnBeRetry', 'click', function () { stack = stack.filter(function (x) { return x !== 'backupError'; }); startBackupFlow(); });
+  on('btnDisconnect', 'click', function () { confirmBox('Desconectar conta Google?', 'Os backups existentes não serão apagados.', 'Desconectar', async function () { try { await N.call('drive.signOut'); } catch (e) { } drive = { connected: false }; toast('Conta desconectada'); stack = stack.filter(function (x) { return x !== 'driveAccount'; }); showScreen(topScreen()); enter(topScreen(), { back: true }); }); });
+  on('btnSwitchAcct', 'click', async function () { try { await N.call('drive.signOut'); } catch (e) { } drive = { connected: false }; connectDrive().then(function () { drawAccount(); }); });
+  on('btnRestoreGo', 'click', startRestoreFlow);
+  on('btnRestorePass', 'click', runRestore);
+  on('btnRsCancel', 'click', function () { confirmBox('Cancelar restauração?', 'A restauração será interrompida.', 'Cancelar restauração', function () { N.call('drive.cancel').catch(function () { }); }); });
+  on('btnRdOpen', 'click', function () { if (unlocked) { resetToGallery(); } else if (app.sec.hasPin) askPin('Confirmar identidade', 'Digite seu PIN para continuar.', openGallery); else { stack = ['calendar']; showScreen('calendar'); drawCalendar(); toast('Defina um PIN para acessar a galeria.'); go('advanced'); } });
+  on('btnCheckUpdate', 'click', function () { toast('Verificando...'); N.call('update.check', { manual: true }).then(function (r) { toast(r && r.msg ? r.msg : 'Pronto'); }).catch(function () { toast('Não foi possível verificar agora.'); }); });
+  /* modal: fecha ao tocar fora */
+  $('modalBg').addEventListener('click', function (e) { if (e.target === $('modalBg')) closeModal(); });
+}
+function finishFirstRun() { app.firstRun = false; saveApp(); stack = ['calendar']; showScreen('calendar'); drawCalendar(); }
+
+/* ---------- eventos do Android ---------- */
+evHandlers.pause = function (p) { if (unlocked && !(p && p.ext)) needLock = true; };
+evHandlers.resume = async function () {
+  if (mode !== 'main') return;
+  if (needLock && unlocked && app.settings.lockOnExit) { unlocked = false; needLock = false; stack = ['calendar']; if (app.sec.hasPin) { stack.push('lockScreen'); showScreen('lockScreen'); enter('lockScreen', {}); } else { showScreen('calendar'); drawCalendar(); } }
+  needLock = false;
+  var t = topScreen(); try { await loadAll(); } catch (e) { }
+  if (t === 'permissions') drawPermissions();
+  if (!qs('.screen.active')) showScreen('calendar');
+  if (['calendar', 'gallery', 'allMedia'].indexOf(t) >= 0) enter(t, { back: true });
+  scheduleReminders();
+};
+evHandlers.back = function () {
+  if ($('modalBg').classList.contains('show')) { closeModal(); return; }
+  var t = topScreen();
+  if (mode === 'share') { N.call('app.finish'); return; }
+  if (t === 'calendar') { N.call('app.moveToBack').catch(function () { }); return; }
+  if (t === 'gallery') { exitGallery(false); return; }
+  if (t === 'backupProgress' || t === 'importProgress' || t === 'restoreProgress') return;
+  if (t === 'permissions' && app.firstRun) { finishFirstRun(); return; }
+  if (t === 'lockScreen') { stack = ['calendar']; showScreen('calendar'); drawCalendar(); return; }
+  back();
+};
+evHandlers.pickAlbum = function () { };
+
+/* ---------- início ---------- */
+async function boot() {
+  mode = (new URLSearchParams(location.search)).get('mode') === 'share' ? 'share' : 'main';
+  try { await loadAll(); } catch (e) { }
+  document.documentElement.style.setProperty('--blue', app.settings.eventColor);
+  if (mode === 'share') { await shareMode(); return; }
+  wire();
+  var c = $('cfgMonth'); if (c) fillAccess();
+  drawCalendar(); drawYear();
+  purgeOld();
+  N.call('app.secure', { on: !!app.settings.blockShots }).catch(function () { });
+  N.call('share.setEnabled', { on: !!app.settings.phoneGallery }).catch(function () { });
+  scheduleReminders();
+  N.call('icon.update', { dyn: app.settings.dynIcon !== false }).catch(function () { });
+  if (app.firstRun) { stack = ['calendar', 'permissions']; showScreen('permissions'); enter('permissions', {}); }
+  setTimeout(function () { N.call('update.check', { manual: false }).catch(function () { }); }, 4000);
+  refreshDrive();
+}
+window.__app = { get state() { return { app: app, meta: meta, stack: stack, unlocked: unlocked }; } };
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+})();

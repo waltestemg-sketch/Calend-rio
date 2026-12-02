@@ -1,0 +1,3 @@
+Calendário — calendário comum por fora, galeria privada por dentro.
+APK gerado e assinado pelo GitHub Actions; a Release "apk-latest" é atualizada a cada push.
+Para publicar uma versão nova: aumente versionCode em app/build.gradle e faça push.
