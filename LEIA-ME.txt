@@ -68,3 +68,4 @@ REGISTRO (acrescente no fim, mais recente embaixo)
   chave nova no Calendario-chave (privado); build usa segredos; jks e senha
   removidos do codigo; este arquivo unificou os avisos (LEIA-URGENTE apagado).
 02/12/2026 chat do deploy: build de conferencia com a chave nova (passou).
+02/12/2026 Claude (chat de conversa): conferi o commit 2f18316 do chat do deploy: historico foi refeito em um unico commit limpo (some a chave antiga e o usuario 'ci' de Contributors), build passou. Regra 4 continua valendo daqui para frente: sem novo force push.
