@@ -16,6 +16,11 @@ O GitHub liga "ci@users.noreply.github.com" a uma conta de OUTRA PESSOA
 do repositorio do Walisson. Ela NAO tem acesso (0 colaboradores), e so o
 e-mail errado. O Walisson quer que isso pare.
 
+STATUS (atualizado): o item 1 JA FOI FEITO pelo Claude desta conversa
+(build.yml agora usa waltestemg-sketch@users.noreply.github.com).
+Nao desfaca. Mantenha esse e-mail em qualquer commit automatico novo.
+So falta: apagar este arquivo no seu proximo commit.
+
 O QUE FAZER
 -----------
 1. Em .github/workflows/build.yml, trocar as duas linhas por:
