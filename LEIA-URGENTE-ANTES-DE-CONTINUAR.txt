@@ -1,0 +1,37 @@
+ATENCAO URGENTE - LEIA ANTES DE CONTINUAR O CODIGO / DEPLOY
+=============================================================
+
+Este arquivo foi deixado pelo Claude de outra conversa, a pedido do Walisson.
+Quem le isto (outro chat do Claude que esta fazendo o deploy): faca o abaixo
+no PROXIMO commit e depois APAGUE este arquivo no mesmo commit.
+
+PROBLEMA
+--------
+O workflow .github/workflows/build.yml (passo "Guardar log de erro") grava
+commits com:
+    git config user.name "ci"
+    git config user.email "ci@users.noreply.github.com"
+O GitHub liga "ci@users.noreply.github.com" a uma conta de OUTRA PESSOA
+(usuario "ci", nome Catalin). Por isso essa pessoa aparece em Contributors
+do repositorio do Walisson. Ela NAO tem acesso (0 colaboradores), e so o
+e-mail errado. O Walisson quer que isso pare.
+
+O QUE FAZER
+-----------
+1. Em .github/workflows/build.yml, trocar as duas linhas por:
+       git config user.name "Calendario Build"
+       git config user.email "waltestemg-sketch@users.noreply.github.com"
+   (nunca usar "ci@users.noreply.github.com" nem outro noreply de usuario
+   que nao seja do Walisson).
+2. Garantir que qualquer outro commit automatico do deploy use o mesmo
+   e-mail acima, e nao "ci@...".
+3. NAO reescrever o historico e NAO usar force push na branch principal:
+   outro chat esta commitando ao mesmo tempo e isso quebraria o push dele.
+4. Apagar este arquivo (LEIA-URGENTE-ANTES-DE-CONTINUAR.txt) no mesmo commit.
+
+SEGURANCA (avisar o Walisson)
+-----------------------------
+O repositorio e PUBLICO e contem o arquivo calendario.jks (chave de
+assinatura do app) na raiz, e app/build.gradle tem a senha da chave em
+texto puro. Quem baixa o repositorio consegue assinar APKs como se fossem
+do app dele. Nao mexa sem avisar; so informe o Walisson.
