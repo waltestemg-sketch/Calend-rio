@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+<g id="body"><rect x="145" y="205" width="734" height="665" rx="110" fill="#F7F9F8"/></g>
+<g id="top"><path d="M255 145h514a110 110 0 0 1 110 110v135H145V255a110 110 0 0 1 110-110Z" fill="#16B4A7"/></g>
+<g id="loops" fill="#F7F9F8"><rect x="296" y="105" width="58" height="175" rx="29"/><rect x="636" y="105" width="58" height="175" rx="29"/></g>
+<g id="dayText"></g></svg>

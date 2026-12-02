@@ -1,0 +1,564 @@
+package br.com.vertex.calendario;
+
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
+
+import com.google.android.gms.auth.api.identity.AuthorizationRequest;
+import com.google.android.gms.auth.api.identity.AuthorizationResult;
+import com.google.android.gms.auth.api.identity.Identity;
+import com.google.android.gms.common.Scopes;
+import com.google.android.gms.common.api.Scope;
+import com.google.android.gms.tasks.Tasks;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.UnknownHostException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/** Backup criptografado na pasta oculta do app no Google Drive (appDataFolder). */
+final class DriveClient {
+    static final String SCOPE_DRIVE = "https://www.googleapis.com/auth/drive.appdata";
+    private static final String API = "https://www.googleapis.com/drive/v3/";
+    private static final String UP = "https://www.googleapis.com/upload/drive/v3/";
+    private static final int ITER = 200000;
+    private static final int PART = 8 * 1024 * 1024;
+
+    interface Sink {
+        void emit(String name, JSONObject payload);
+    }
+
+    static final class DriveEx extends Exception {
+        final String code;
+
+        DriveEx(String code, String msg) {
+            super(msg);
+            this.code = code;
+        }
+    }
+
+    private final Context ctx;
+    private final Vault vault;
+    private String token;
+    volatile boolean cancel, paused;
+
+    DriveClient(Context c) {
+        ctx = c;
+        vault = Vault.get(c);
+    }
+
+    /* ---------- autorização ---------- */
+    static AuthorizationRequest request() {
+        return AuthorizationRequest.builder().setRequestedScopes(Arrays.asList(new Scope(SCOPE_DRIVE), new Scope(Scopes.EMAIL))).build();
+    }
+
+    private String token(boolean refresh) throws Exception {
+        if (token != null && !refresh) return token;
+        try {
+            AuthorizationResult r = Tasks.await(Identity.getAuthorizationClient(ctx).authorize(request()));
+            if (r.hasResolution() || r.getAccessToken() == null) throw new DriveEx("AUTH", "Conta Google não autorizada.");
+            token = r.getAccessToken();
+            return token;
+        } catch (DriveEx e) {
+            throw e;
+        } catch (Exception e) {
+            throw new DriveEx("AUTH", "Não foi possível autorizar a conta Google.");
+        }
+    }
+
+    /* ---------- HTTP ---------- */
+    private HttpURLConnection open(String method, String url, boolean refresh) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setRequestMethod(method);
+        c.setConnectTimeout(20000);
+        c.setReadTimeout(60000);
+        c.setRequestProperty("Authorization", "Bearer " + token(refresh));
+        c.setRequestProperty("User-Agent", "Calendario");
+        return c;
+    }
+
+    private static byte[] readBody(HttpURLConnection c) {
+        try {
+            InputStream in = c.getResponseCode() >= 400 ? c.getErrorStream() : c.getInputStream();
+            if (in == null) return new byte[0];
+            ByteArrayOutputStream o = new ByteArrayOutputStream();
+            byte[] b = new byte[8192];
+            int n;
+            while ((n = in.read(b)) > 0) o.write(b, 0, n);
+            in.close();
+            return o.toByteArray();
+        } catch (Exception e) {
+            return new byte[0];
+        }
+    }
+
+    private DriveEx httpError(int code, byte[] body) {
+        String s = new String(body);
+        if (code == 401) return new DriveEx("AUTH", "Sessão expirada.");
+        if (code == 403 && (s.contains("storageQuota") || s.contains("quota"))) return new DriveEx("QUOTA", "Sem espaço no Drive.");
+        return new DriveEx("HTTP", "Erro " + code + " no Google Drive.");
+    }
+
+    /** Executa uma requisição simples com um retry de token. */
+    private byte[] json(String method, String url, String contentType, byte[] body) throws Exception {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                HttpURLConnection c = open(method, url, attempt > 0);
+                if (body != null) {
+                    c.setDoOutput(true);
+                    c.setRequestProperty("Content-Type", contentType);
+                    c.setFixedLengthStreamingMode(body.length);
+                    OutputStream o = c.getOutputStream();
+                    o.write(body);
+                    o.close();
+                }
+                int code = c.getResponseCode();
+                byte[] r = readBody(c);
+                if (code == 401 && attempt == 0) continue;
+                if (code >= 400) throw httpError(code, r);
+                return r;
+            } catch (UnknownHostException e) {
+                throw new DriveEx("NO_NET", "Sem internet.");
+            }
+        }
+        throw new DriveEx("AUTH", "Sessão expirada.");
+    }
+
+    static final class Remote {
+        String id;
+        long size;
+    }
+
+    private Map<String, Remote> listRemote() throws Exception {
+        Map<String, Remote> m = new HashMap<>();
+        String page = null;
+        do {
+            String u = API + "files?spaces=appDataFolder&pageSize=1000&fields=" + java.net.URLEncoder.encode("nextPageToken,files(id,name,size)", "UTF-8") + (page != null ? "&pageToken=" + page : "");
+            JSONObject o = new JSONObject(new String(json("GET", u, null, null), "UTF-8"));
+            JSONArray a = o.optJSONArray("files");
+            if (a != null) for (int i = 0; i < a.length(); i++) {
+                JSONObject f = a.getJSONObject(i);
+                Remote r = new Remote();
+                r.id = f.getString("id");
+                r.size = f.optLong("size", 0);
+                m.put(f.getString("name"), r);
+            }
+            page = o.optString("nextPageToken", null);
+            if (page != null && page.isEmpty()) page = null;
+        } while (page != null);
+        return m;
+    }
+
+    private void deleteRemote(String id) {
+        try {
+            json("DELETE", API + "files/" + id, null, null);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void putSmall(String name, byte[] data, Remote existing) throws Exception {
+        if (existing != null) {
+            json("PATCH", UP + "files/" + existing.id + "?uploadType=media", "application/octet-stream", data);
+            return;
+        }
+        String b = "calendario" + Vault.randomHex(6);
+        ByteArrayOutputStream o = new ByteArrayOutputStream();
+        String meta = new JSONObject().put("name", name).put("parents", new JSONArray().put("appDataFolder")).toString();
+        o.write(("--" + b + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + meta + "\r\n--" + b + "\r\nContent-Type: application/octet-stream\r\n\r\n").getBytes("UTF-8"));
+        o.write(data);
+        o.write(("\r\n--" + b + "--").getBytes("UTF-8"));
+        json("POST", UP + "files?uploadType=multipart", "multipart/related; boundary=" + b, o.toByteArray());
+    }
+
+    private void check() throws Exception {
+        while (paused && !cancel) Thread.sleep(300);
+        if (cancel) throw new DriveEx("CANCELED", "cancelado");
+    }
+
+    private interface Bytes {
+        void on(long n) throws Exception;
+    }
+
+    private void putBig(File f, String name, Remote existing, Bytes cb) throws Exception {
+        long total = f.length();
+        String url = existing != null ? UP + "files/" + existing.id + "?uploadType=resumable" : UP + "files?uploadType=resumable";
+        String loc = null;
+        for (int attempt = 0; attempt < 2 && loc == null; attempt++) {
+            HttpURLConnection c = open(existing != null ? "PATCH" : "POST", url, attempt > 0);
+            byte[] body = (existing != null ? new JSONObject() : new JSONObject().put("name", name).put("parents", new JSONArray().put("appDataFolder"))).toString().getBytes("UTF-8");
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            c.setRequestProperty("X-Upload-Content-Length", String.valueOf(total));
+            c.setFixedLengthStreamingMode(body.length);
+            c.getOutputStream().write(body);
+            int code = c.getResponseCode();
+            byte[] r = readBody(c);
+            if (code == 401 && attempt == 0) continue;
+            if (code >= 400) throw httpError(code, r);
+            loc = c.getHeaderField("Location");
+        }
+        if (loc == null) throw new DriveEx("HTTP", "Drive não aceitou o envio.");
+        RandomAccessFile raf = new RandomAccessFile(f, "r");
+        try {
+            long off = 0;
+            int fails = 0;
+            byte[] buf = new byte[(int) Math.min(PART, Math.max(1, total))];
+            while (off < total) {
+                check();
+                int n = (int) Math.min(PART, total - off);
+                raf.seek(off);
+                raf.readFully(buf, 0, n);
+                try {
+                    HttpURLConnection c = (HttpURLConnection) new URL(loc).openConnection();
+                    c.setRequestMethod("PUT");
+                    c.setConnectTimeout(20000);
+                    c.setReadTimeout(120000);
+                    c.setDoOutput(true);
+                    c.setRequestProperty("Content-Range", "bytes " + off + "-" + (off + n - 1) + "/" + total);
+                    c.setFixedLengthStreamingMode(n);
+                    OutputStream o = c.getOutputStream();
+                    int w = 0;
+                    while (w < n) {
+                        int k = Math.min(65536, n - w);
+                        o.write(buf, w, k);
+                        w += k;
+                        if (cb != null) cb.on(off + w);
+                        check();
+                    }
+                    o.close();
+                    int code = c.getResponseCode();
+                    byte[] r = readBody(c);
+                    if (code == 200 || code == 201) {
+                        off = total;
+                        break;
+                    }
+                    if (code == 308) {
+                        off += n;
+                        fails = 0;
+                        continue;
+                    }
+                    if (code == 401) {
+                        token(true);
+                        // sessão de upload é por URL: segue
+                    }
+                    if (code >= 500 || code == 401) throw new java.io.IOException("http " + code);
+                    throw httpError(code, r);
+                } catch (DriveEx e) {
+                    throw e;
+                } catch (UnknownHostException e) {
+                    throw new DriveEx("NO_NET", "Sem internet.");
+                } catch (java.io.IOException e) {
+                    if (++fails > 6) throw new DriveEx("NO_NET", "Conexão interrompida.");
+                    Thread.sleep(1500L * fails);
+                    off = queryOffset(loc, total);
+                    if (off >= total) break;
+                }
+            }
+        } finally {
+            raf.close();
+        }
+    }
+
+    private long queryOffset(String loc, long total) {
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL(loc).openConnection();
+            c.setRequestMethod("PUT");
+            c.setDoOutput(true);
+            c.setFixedLengthStreamingMode(0);
+            c.setRequestProperty("Content-Range", "bytes */" + total);
+            c.setConnectTimeout(20000);
+            int code = c.getResponseCode();
+            if (code == 200 || code == 201) return total;
+            String rg = c.getHeaderField("Range");
+            if (rg != null && rg.contains("-")) return Long.parseLong(rg.substring(rg.indexOf('-') + 1)) + 1;
+        } catch (Exception ignored) {
+        }
+        return 0;
+    }
+
+    private void download(String id, File dest, Bytes cb) throws Exception {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                HttpURLConnection c = open("GET", API + "files/" + id + "?alt=media", attempt > 0);
+                int code = c.getResponseCode();
+                if (code == 401 && attempt == 0) continue;
+                if (code >= 400) throw httpError(code, readBody(c));
+                InputStream in = c.getInputStream();
+                OutputStream o = new FileOutputStream(dest);
+                try {
+                    byte[] b = new byte[65536];
+                    int n;
+                    long t = 0;
+                    while ((n = in.read(b)) > 0) {
+                        o.write(b, 0, n);
+                        t += n;
+                        if (cb != null) cb.on(t);
+                        check();
+                    }
+                } finally {
+                    o.close();
+                    in.close();
+                }
+                return;
+            } catch (UnknownHostException e) {
+                throw new DriveEx("NO_NET", "Sem internet.");
+            }
+        }
+    }
+
+    private boolean onWifi() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            NetworkInfo ni = cm.getActiveNetworkInfo();
+            if (ni == null || !ni.isConnected()) return false;
+            return !cm.isActiveNetworkMetered();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean online() {
+        try {
+            NetworkInfo ni = ((ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE)).getActiveNetworkInfo();
+            return ni != null && ni.isConnected();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /* ---------- senha do backup ---------- */
+    static void setPassword(Context c, String pass) throws Exception {
+        Vault v = Vault.get(c);
+        byte[] salt = Vault.random(16), iv = Vault.random(12);
+        byte[] key = Vault.pbkdf2(pass.toCharArray(), salt, ITER, 32);
+        byte[] ct = Vault.gcm(true, key, iv, v.keyBytes());
+        byte[] w = new byte[12 + ct.length];
+        System.arraycopy(iv, 0, w, 0, 12);
+        System.arraycopy(ct, 0, w, 12, ct.length);
+        JSONObject o = new JSONObject().put("salt", Vault.hex(salt)).put("iter", ITER).put("wrap", Vault.hex(w));
+        Vault.writeBytes(new File(v.dir, "bkpass.json"), o.toString().getBytes("UTF-8"));
+    }
+
+    /* ---------- backup ---------- */
+    JSONObject backup(boolean wifiOnly, boolean incPhotos, boolean incVideos, boolean replace, Sink sink) throws Exception {
+        if (!online()) throw new DriveEx("NO_NET", "Sem internet.");
+        if (wifiOnly && !onWifi()) throw new DriveEx("NO_WIFI", "Sem Wi-Fi.");
+        File pf = new File(vault.dir, "bkpass.json");
+        if (!pf.exists()) throw new DriveEx("NO_PASS", "Defina a senha do backup.");
+        JSONObject pass = new JSONObject(new String(Vault.readAll(pf), "UTF-8"));
+        Map<String, Remote> remote = listRemote();
+        Remote man = remote.get("manifest.json");
+        if (man != null) {
+            File t = new File(ctx.getCacheDir(), "man.tmp");
+            download(man.id, t, null);
+            String rv = "";
+            try {
+                rv = new JSONObject(new String(Vault.readAll(t), "UTF-8")).optString("vid", "");
+            } catch (Exception ignored) {
+            }
+            t.delete();
+            if (!rv.equals(vault.vaultId())) {
+                if (!replace) throw new DriveEx("REMOTE_EXISTS", "Existe um backup de outra galeria.");
+                for (Remote r : remote.values()) deleteRemote(r.id);
+                remote = new HashMap<>();
+                man = null;
+            }
+        }
+        String metaJson = vault.readText("meta.enc");
+        JSONArray items = metaJson == null ? new JSONArray() : new JSONObject(metaJson).optJSONArray("items");
+        if (items == null) items = new JSONArray();
+        List<String> ids = new ArrayList<>();
+        Set<String> wanted = new HashSet<>();
+        long totalBytes = 0, photos = 0, videos = 0, included = 0;
+        List<String> todo = new ArrayList<>();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject o = items.getJSONObject(i);
+            boolean vid = "video".equals(o.optString("type"));
+            if (vid && !incVideos) continue;
+            if (!vid && !incPhotos) continue;
+            String id = o.getString("id");
+            File b = vault.bin(id);
+            if (!b.exists()) continue;
+            ids.add(id);
+            wanted.add(id + ".bin");
+            if (vault.thumb(id).exists()) wanted.add(id + ".th");
+            included += b.length();
+            if (vid) videos++; else photos++;
+            Remote r = remote.get(id + ".bin");
+            if (r == null || r.size != b.length()) {
+                todo.add(id);
+                totalBytes += b.length();
+            }
+        }
+        // remove do Drive o que não está mais no cofre
+        for (Map.Entry<String, Remote> e : remote.entrySet()) {
+            String n = e.getKey();
+            if ((n.endsWith(".bin") || n.endsWith(".th")) && !wanted.contains(n)) deleteRemote(e.getValue().id);
+        }
+        long sent = 0;
+        int done = 0;
+        for (final String id : todo) {
+            check();
+            final File b = vault.bin(id);
+            final long base = sent;
+            final int d = done;
+            final long tb = totalBytes;
+            final int cnt = todo.size();
+            putBig(b, id + ".bin", remote.get(id + ".bin"), new Bytes() {
+                long lastEmit = 0;
+
+                @Override
+                public void on(long n) {
+                    if (n - lastEmit > 256 * 1024 || n == b.length()) {
+                        lastEmit = n;
+                        emit(sink, "bk", d, cnt, base + n, tb, id);
+                    }
+                }
+            });
+            File th = vault.thumb(id);
+            if (th.exists() && (remote.get(id + ".th") == null || remote.get(id + ".th").size != th.length()))
+                putSmall(id + ".th", Vault.readAll(th), remote.get(id + ".th"));
+            sent += b.length();
+            done++;
+            emit(sink, "bk", done, todo.size(), sent, totalBytes, id);
+        }
+        // thumbs de itens já enviados que ainda não têm miniatura no Drive
+        for (String id : ids) {
+            File th = vault.thumb(id);
+            if (th.exists() && remote.get(id + ".th") == null && !todo.contains(id)) putSmall(id + ".th", Vault.readAll(th), null);
+            check();
+        }
+        File me = new File(vault.dir, "meta.enc"), ap = new File(vault.dir, "app.enc");
+        if (me.exists()) putSmall("meta.enc", Vault.readAll(me), remote.get("meta.enc"));
+        if (ap.exists()) putSmall("app.enc", Vault.readAll(ap), remote.get("app.enc"));
+        int albums = 0;
+        try {
+            albums = new JSONObject(metaJson).optJSONArray("albums").length();
+        } catch (Exception ignored) {
+        }
+        JSONObject m = new JSONObject().put("v", 1).put("vid", vault.vaultId()).put("salt", pass.getString("salt")).put("iter", pass.getInt("iter")).put("wrap", pass.getString("wrap"))
+                .put("date", System.currentTimeMillis()).put("photos", photos).put("videos", videos).put("items", ids.size()).put("bytes", included).put("albums", albums);
+        putSmall("manifest.json", m.toString().getBytes("UTF-8"), remote.get("manifest.json"));
+        return new JSONObject().put("files", ids.size()).put("bytes", included);
+    }
+
+    private static void emit(Sink s, String kind, int done, int total, long bytes, long totalBytes, String file) {
+        try {
+            s.emit("prog", new JSONObject().put("kind", kind).put("done", done).put("total", total).put("bytes", bytes).put("totalBytes", totalBytes).put("file", "arquivo " + (done + 1)));
+        } catch (Exception ignored) {
+        }
+    }
+
+    /* ---------- restauração ---------- */
+    JSONObject list() throws Exception {
+        if (!online()) throw new DriveEx("NO_NET", "Sem internet.");
+        Map<String, Remote> remote = listRemote();
+        Remote man = remote.get("manifest.json");
+        JSONObject r = new JSONObject();
+        if (man == null) return r.put("found", false);
+        File t = new File(ctx.getCacheDir(), "man.tmp");
+        download(man.id, t, null);
+        JSONObject m = new JSONObject(new String(Vault.readAll(t), "UTF-8"));
+        t.delete();
+        return r.put("found", true).put("date", m.optLong("date")).put("bytes", m.optLong("bytes")).put("photos", m.optInt("photos")).put("videos", m.optInt("videos"));
+    }
+
+    JSONObject restore(String password, Sink sink) throws Exception {
+        if (!online()) throw new DriveEx("NO_NET", "Sem internet.");
+        Map<String, Remote> remote = listRemote();
+        Remote man = remote.get("manifest.json");
+        if (man == null) throw new DriveEx("NOT_FOUND", "Nenhum backup encontrado.");
+        File t = new File(ctx.getCacheDir(), "man.tmp");
+        download(man.id, t, null);
+        JSONObject m = new JSONObject(new String(Vault.readAll(t), "UTF-8"));
+        t.delete();
+        byte[] salt = Vault.unhex(m.getString("salt")), w = Vault.unhex(m.getString("wrap"));
+        byte[] vkOld;
+        try {
+            byte[] key = Vault.pbkdf2(password.toCharArray(), salt, m.getInt("iter"), 32);
+            byte[] iv = Arrays.copyOfRange(w, 0, 12), ct = Arrays.copyOfRange(w, 12, w.length);
+            vkOld = Vault.gcm(false, key, iv, ct);
+        } catch (Exception e) {
+            throw new DriveEx("BAD_PASS", "Senha incorreta.");
+        }
+        boolean sameVault = m.optString("vid").equals(vault.vaultId());
+        if (!sameVault) {
+            vault.wipeFiles();
+            vault.setKey(vkOld);
+            vault.setVaultId(m.optString("vid"));
+        }
+        JSONObject pj = new JSONObject().put("salt", m.getString("salt")).put("iter", m.getInt("iter")).put("wrap", m.getString("wrap"));
+        Vault.writeBytes(new File(vault.dir, "bkpass.json"), pj.toString().getBytes("UTF-8"));
+        Remote rm = remote.get("meta.enc"), ra = remote.get("app.enc");
+        if (rm == null) throw new DriveEx("NOT_FOUND", "Backup incompleto.");
+        File tm = new File(vault.dir, "meta.enc.dl");
+        download(rm.id, tm, null);
+        String metaJson = new String(vault.decBlob(Vault.readAll(tm)), "UTF-8");
+        tm.delete();
+        if (ra != null) {
+            File ta = new File(vault.dir, "app.enc.dl");
+            download(ra.id, ta, null);
+            vault.decBlob(Vault.readAll(ta));
+            Vault.writeBytes(new File(vault.dir, "app.enc"), Vault.readAll(ta));
+            ta.delete();
+        }
+        JSONObject meta = new JSONObject(metaJson);
+        JSONArray items = meta.optJSONArray("items");
+        if (items == null) items = new JSONArray();
+        JSONArray keep = new JSONArray();
+        int total = items.length(), done = 0, skipped = 0, photos = 0, videos = 0;
+        long bytes = 0;
+        for (int i = 0; i < items.length(); i++) {
+            check();
+            JSONObject o = items.getJSONObject(i);
+            String id = o.getString("id");
+            Remote rb = remote.get(id + ".bin"), rt = remote.get(id + ".th");
+            File lb = vault.bin(id);
+            if (lb.exists() && rb != null && lb.length() == rb.size) {
+                skipped++;
+            } else if (rb != null) {
+                File tmp = new File(vault.dir, id + ".tmp");
+                download(rb.id, tmp, null);
+                if (tmp.length() != rb.size || !tmp.renameTo(lb)) {
+                    tmp.delete();
+                    continue;
+                }
+            } else continue;
+            File lt = vault.thumb(id);
+            if (rt != null && (!lt.exists() || lt.length() != rt.size)) {
+                try {
+                    download(rt.id, lt, null);
+                } catch (DriveEx e) {
+                    if (!"HTTP".equals(e.code)) throw e;
+                }
+            }
+            keep.put(o);
+            bytes += lb.length();
+            if ("video".equals(o.optString("type"))) videos++; else photos++;
+            done++;
+            try {
+                sink.emit("prog", new JSONObject().put("kind", "rs").put("phase", "files").put("done", done).put("total", total));
+            } catch (Exception ignored) {
+            }
+        }
+        meta.put("items", keep);
+        vault.writeText("meta.enc", meta.toString());
+        JSONArray al = meta.optJSONArray("albums");
+        return new JSONObject().put("items", keep.length()).put("bytes", bytes).put("albums", al == null ? 0 : al.length()).put("photos", photos).put("videos", videos).put("skipped", skipped);
+    }
+}

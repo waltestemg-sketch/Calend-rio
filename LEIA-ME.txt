@@ -1,0 +1,70 @@
+CALENDARIO - LEIA ESTE ARQUIVO ANTES DE MEXER OU PUBLICAR
+=========================================================
+(arquivo unico de comunicacao entre os chats do Claude e o Walisson. Todo chat
+que for mexer neste repositorio le isto PRIMEIRO. Ao terminar algo, acrescente
+uma linha no REGISTRO no fim. Nao crie outros arquivos de aviso.)
+
+O QUE E
+-------
+Calendario comum por fora (visual Samsung, tema escuro), galeria privada de
+fotos/videos por dentro (gesto secreto + PIN). Backup criptografado no Google
+Drive. APK Android gerado e assinado pelo GitHub Actions; a Release
+"apk-latest" e atualizada a cada push na main. O app se atualiza sozinho
+consultando essa Release (Atualizador.java).
+
+COMO PUBLICAR UMA VERSAO
+------------------------
+Aumente versionCode em app/build.gradle e de push na main. So isso.
+Commit so de texto/aviso: use [skip ci] na mensagem para nao gastar build.
+
+REGRAS (nao quebrar)
+--------------------
+1. NUNCA colocar chave (.jks), senha, token ou segredo neste repositorio nem
+   em ZIP. O repositorio e PUBLICO.
+2. Chave de assinatura: fica no repositorio PRIVADO
+   waltestemg-sketch/Calendario-chave. O build baixa com o segredo
+   KEY_REPO_TOKEN e usa a senha do segredo KEYSTORE_PASSWORD (Settings >
+   Secrets > Actions deste repositorio). app/build.gradle le a senha de
+   KEYSTORE_PASSWORD. calendario.jks esta no .gitignore. Se um ZIP trouxer
+   calendario.jks, NAO suba.
+3. E-mail dos commits automaticos: waltestemg-sketch@users.noreply.github.com
+   (build.yml). NUNCA "ci@users.noreply.github.com": esse e-mail pertence a
+   uma conta alheia (usuario "ci", Catalin) que aparecia em Contributors.
+4. NAO reescrever historico e NAO fazer force push na main: ha mais de um chat
+   commitando. Antes de editar: git pull --rebase. Se o push for recusado,
+   pull --rebase e repita.
+5. Visual (telas, botoes, cores, fontes, icones) vem pronto dos ZIPs do
+   ChatGPT. O Claude NAO redesenha: so liga botoes, telas, tela cheia, APIs e
+   toda a logica. Icone oficial: calendario verde-agua/branco ("QUA." no topo e
+   o numero do dia; dia abreviado e numero quem coloca e o codigo).
+6. Permissoes finais do app: so acesso a todos os arquivos/midias, excluir
+   arquivos e compartilhar arquivos (mais o necessario ao funcionamento). NAO
+   incluir audio, camera, microfone, localizacao, contatos.
+7. Atualizacao: tem que instalar por cima nos aparelhos que ja tem o app, sem
+   desinstalar. Mudanca so de logica/visual nao deve gerar aviso chato.
+
+DIVISAO DE TRABALHO ENTRE OS CHATS
+----------------------------------
+- Um chat por vez no mesmo arquivo. Antes de comecar, leia o REGISTRO abaixo e
+  rode git log para ver o que o outro ja fez.
+- Cada chat registra no REGISTRO o que mexeu (data, resumo curto, arquivos).
+- Duvida de decisao do Walisson: pergunte a ele, nao decida sozinho.
+
+PENDENCIAS CONHECIDAS
+---------------------
+- Quem ja instalou o APK antigo precisa desinstalar e instalar de novo UMA vez
+  (a assinatura mudou). Depois as atualizacoes entram por cima.
+- O Walisson quer deixar este repositorio PRIVADO depois de baixar o APK pela
+  Release. PROBLEMA: o Atualizador consulta a Release publica; com o
+  repositorio privado o app deixa de achar atualizacao. Antes de privar,
+  decidir com ele: (a) repositorio publico so com a Release do APK, ou
+  (b) o app consultar o painel Vertex. Nao privar sem resolver isso.
+- A chave antiga (senha "calendario") ainda esta no historico publico; ela
+  nao e mais usada e deve ser tratada como queimada.
+
+REGISTRO (acrescente no fim, mais recente embaixo)
+--------------------------------------------------
+02/12/2026 Claude (chat de conversa com o Walisson): e-mail do CI corrigido;
+  chave nova no Calendario-chave (privado); build usa segredos; jks e senha
+  removidos do codigo; este arquivo unificou os avisos (LEIA-URGENTE apagado).
+02/12/2026 chat do deploy: build de conferencia com a chave nova (passou).

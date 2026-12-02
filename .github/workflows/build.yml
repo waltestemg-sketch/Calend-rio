@@ -1,0 +1,74 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.5'
+
+      - name: Baixar chave de assinatura (repositorio privado)
+        uses: actions/checkout@v4
+        with:
+          repository: waltestemg-sketch/Calendario-chave
+          token: ${{ secrets.KEY_REPO_TOKEN }}
+          path: chave
+
+      - name: Colocar chave no lugar
+        run: cp chave/calendario.jks calendario.jks
+
+      - name: Build
+        id: build
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: gradle assembleRelease --no-daemon --stacktrace > build.log 2>&1
+
+      - name: Guardar log de erro (branch ci-log)
+        if: failure()
+        run: |
+          tail -n 400 build.log > ci-erro.txt || true
+          git config user.name "Calendario Build"
+          git config user.email "waltestemg-sketch@users.noreply.github.com"
+          git checkout --orphan ci-log
+          git rm -rf . > /dev/null 2>&1 || true
+          cp ci-erro.txt LOG.txt
+          git add LOG.txt
+          git commit -m "log de erro do build" > /dev/null
+          git push -f origin ci-log
+
+      - name: Renomear APK
+        run: cp app/build/outputs/apk/release/app-release.apk Calendario.apk
+
+      - name: Ler versionCode
+        id: v
+        run: echo "vc=$(grep -oP 'versionCode \K[0-9]+' app/build.gradle)" >> $GITHUB_OUTPUT
+
+      - name: Publicar APK na Release
+        uses: softprops/action-gh-release@v2
+        with:
+          body: versionCode=${{ steps.v.outputs.vc }}
+          tag_name: apk-latest
+          name: Calendário (APK mais recente)
+          files: Calendario.apk
+          make_latest: true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Calendario-apk
+          path: Calendario.apk
