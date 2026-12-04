@@ -171,8 +171,8 @@ public abstract class HostActivity extends AppCompatActivity {
                 return new WebResourceResponse(mime, null, 416, "Range Not Satisfiable", h, new ByteArrayInputStream(new byte[0]));
             }
             h.put("Content-Range", "bytes " + a + "-" + e + "/" + len);
-            h.put("Content-Length", String.valueOf(e - a + 1));
-            return new WebResourceResponse(mime, null, 206, "Partial Content", h, v.openRange(f, a, e));
+            // o proprio WebView avanca ate o inicio do Range: o fluxo comeca no byte 0 e termina no fim pedido
+            return new WebResourceResponse(mime, null, 206, "Partial Content", h, v.openRange(f, 0, e));
         }
         h.put("Content-Length", String.valueOf(len));
         return new WebResourceResponse(mime, null, 200, "OK", h, v.openRange(f, 0, len - 1));

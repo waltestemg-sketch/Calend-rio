@@ -1,7 +1,6 @@
 package br.com.vertex.calendario;
 
 import android.content.ContentResolver;
-import android.content.ContentUris;
 import android.content.Context;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -9,18 +8,14 @@ import android.graphics.BitmapFactory;
 import android.graphics.Matrix;
 import android.media.ExifInterface;
 import android.media.MediaMetadataRetriever;
-import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
-import android.provider.DocumentsContract;
-import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.InputStream;
 
 /** Copia para o cofre (criptografado), confere a cópia e só então apaga o original. */
@@ -62,9 +57,10 @@ final class Importer {
     JSONObject run(Uri uri, String name, long size, String mime, boolean delOriginal, final Events ev) throws Exception {
         cancel = false;
         ContentResolver cr = ctx.getContentResolver();
-        if (mime == null || mime.isEmpty()) mime = cr.getType(uri);
-        if (mime == null) mime = "application/octet-stream";
-        String type = mime.startsWith("video") ? "video" : "image";
+        if (mime == null || mime.isEmpty() || mime.equals("null")) mime = cr.getType(uri);
+        mime = Tipos.mime(name, mime);
+        if (mime == null) throw new CodeEx("TYPE", "tipo de arquivo não suportado");
+        String type = Tipos.tipo(mime);
         final String id = Vault.randomHex(8);
         File tmp = new File(vault.dir, id + ".tmp");
         InputStream in = cr.openInputStream(uri);
@@ -131,7 +127,7 @@ final class Importer {
         if (delOriginal) {
             ev.prog("delete", total);
             try {
-                deleted = deleteOriginal(ctx, uri, name, total);
+                deleted = Apagador.apagar(ctx, uri, name, total, enc[1]);
             } catch (Throwable ignored) {
             }
         }
@@ -139,6 +135,7 @@ final class Importer {
         r.put("id", id);
         r.put("name", name);
         r.put("type", type);
+        r.put("mime", mime);
         r.put("size", total);
         r.put("w", wh[0]);
         r.put("h", wh[1]);
@@ -157,6 +154,7 @@ final class Importer {
 
     /* ---------- miniatura ---------- */
     private byte[] thumbnail(Uri uri, String type, int[] wh) throws Exception {
+        if (type.equals("audio")) return null;
         Bitmap bmp = null;
         ContentResolver cr = ctx.getContentResolver();
         if (type.equals("image")) {
@@ -230,108 +228,5 @@ final class Importer {
         ByteArrayOutputStream o = new ByteArrayOutputStream();
         bmp.compress(Bitmap.CompressFormat.JPEG, 82, o);
         return o.toByteArray();
-    }
-
-    /* ---------- apagar o original ---------- */
-    static boolean deleteOriginal(Context c, Uri uri, String name, long size) {
-        ContentResolver cr = c.getContentResolver();
-        // 1) URI de mídia direta, ou documento de mídia (image:123 / video:123)
-        Uri media = toMediaUri(uri);
-        if (media != null) {
-            String path = dataPath(cr, media);
-            try {
-                if (cr.delete(media, null, null) > 0) {
-                    scan(c, path);
-                    return true;
-                }
-            } catch (Throwable ignored) {
-            }
-            if (path != null && new File(path).delete()) {
-                scan(c, path);
-                return true;
-            }
-        }
-        // 2) documento do seletor do sistema
-        try {
-            if (DocumentsContract.isDocumentUri(c, uri) && DocumentsContract.deleteDocument(cr, uri)) return true;
-        } catch (Throwable ignored) {
-        }
-        // 3) procura no MediaStore pelo nome + tamanho
-        if (name != null && size > 0) {
-            Cursor q = null;
-            try {
-                q = cr.query(MediaStore.Files.getContentUri("external"), new String[]{MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DATA},
-                        MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.SIZE + "=?", new String[]{name, String.valueOf(size)}, null);
-                boolean ok = false;
-                while (q != null && q.moveToNext()) {
-                    long id = q.getLong(0);
-                    String path = q.getString(1);
-                    Uri u = ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), id);
-                    try {
-                        if (cr.delete(u, null, null) > 0) {
-                            ok = true;
-                            scan(c, path);
-                            continue;
-                        }
-                    } catch (Throwable ignored) {
-                    }
-                    if (path != null && new File(path).delete()) {
-                        ok = true;
-                        scan(c, path);
-                    }
-                }
-                if (ok) return true;
-            } catch (Throwable ignored) {
-            } finally {
-                if (q != null) q.close();
-            }
-        }
-        return false;
-    }
-
-    private static Uri toMediaUri(Uri u) {
-        String a = u.getAuthority();
-        if ("media".equals(a)) return u;
-        if (a != null && a.equals("com.android.providers.media.documents")) {
-            try {
-                String doc = DocumentsContract.getDocumentId(u); // image:123
-                String[] p = doc.split(":");
-                long id = Long.parseLong(p[1]);
-                Uri base = p[0].equals("video") ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI : p[0].equals("image") ? MediaStore.Images.Media.EXTERNAL_CONTENT_URI : null;
-                if (base != null) return ContentUris.withAppendedId(base, id);
-            } catch (Throwable ignored) {
-            }
-        }
-        return null;
-    }
-
-    private static String dataPath(ContentResolver cr, Uri u) {
-        Cursor q = null;
-        try {
-            q = cr.query(u, new String[]{MediaStore.MediaColumns.DATA}, null, null, null);
-            if (q != null && q.moveToFirst()) return q.getString(0);
-        } catch (Throwable ignored) {
-        } finally {
-            if (q != null) q.close();
-        }
-        return null;
-    }
-
-    private static boolean gone(ContentResolver cr, Uri u) {
-        try {
-            InputStream i = cr.openInputStream(u);
-            if (i != null) i.close();
-            return false;
-        } catch (Throwable t) {
-            return true;
-        }
-    }
-
-    private static void scan(Context c, String path) {
-        if (path == null) return;
-        try {
-            MediaScannerConnection.scanFile(c, new String[]{path}, null, null);
-        } catch (Throwable ignored) {
-        }
     }
 }

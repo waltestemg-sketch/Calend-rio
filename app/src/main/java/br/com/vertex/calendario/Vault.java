@@ -178,7 +178,7 @@ final class Vault {
             String[] x = index.get(id);
             if (x == null) return null;
             if (x[0] != null && x[0].contains("/")) return x[0];
-            return x[1].equals("video") ? "video/mp4" : "image/jpeg";
+            return x[1].equals("video") ? "video/mp4" : x[1].equals("audio") ? "audio/mpeg" : "image/jpeg";
         }
     }
 
@@ -329,6 +329,18 @@ final class Vault {
                 System.arraycopy(cur, inChunk, b, o, n);
                 pos += n;
                 return n;
+            }
+
+            @Override
+            public int available() {
+                return (int) Math.min(Integer.MAX_VALUE, Math.max(0, last - pos + 1));
+            }
+
+            @Override
+            public long skip(long n) {
+                long k = Math.max(0, Math.min(n, last - pos + 1));
+                pos += k;
+                return k;
             }
 
             @Override

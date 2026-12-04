@@ -43,18 +43,18 @@ function defaults() {
   return {
     v: 1, events: [],
     calendars: [{ id: 'c1', name: 'Pessoal', color: '#16b4a7', on: true }, { id: 'c2', name: 'Trabalho', color: '#5b91ee', on: true }],
-    settings: { dynIcon: true, weekStart: 0, alerts: true, sound: true, vibrate: false, dark: true, eventColor: '#5b91ee', lang: 'pt', dateFmt: 'DMY', bio: false, lockOnExit: true, sortBy: 'recent', view: 's', videosFirst: false, confirmDelete: true, blockShots: true, autoBackup: true, incPhotos: true, incVideos: true, phoneGallery: true, deleteOriginal: false },
+    settings: { dynIcon: true, weekStart: 0, alerts: true, sound: true, vibrate: false, dark: true, eventColor: '#5b91ee', lang: 'pt', dateFmt: 'DMY', bio: false, lockOnExit: true, sortBy: 'recent', view: 's', videosFirst: false, confirmDelete: true, blockShots: true, autoBackup: true, incPhotos: true, incVideos: true, phoneGallery: true, deleteOriginal: true },
     gesture: { year: null, month: null, day: null, taps: 7 },
     sec: { fails: 0, lockUntil: 0, hasPin: false },
     firstRun: true, hasBackupPass: false, lastBackup: null, dirty: false, askedNotif: false
   };
 }
 var app = defaults();
-var meta = { albums: [{ id: 'a0', name: 'Importados' }], items: [] };
+var meta = { albums: [], items: [] };
 var cur = new Date(), sel = new Date();
 var stack = ['calendar'];
 var unlocked = false, needLock = false, advOK = false;
-var galleryFilter = 'Tudo', curAlbum = 'a0', curId = null, ctxIds = [], editingId = null, detailEv = null, detailDate = null;
+var galleryFilter = 'Tudo', curAlbum = '', curId = null, ctxIds = [], editingId = null, detailEv = null, detailDate = null;
 var selected = {}, selectMode = false, trashSelId = null;
 var mode = 'main';
 
@@ -80,9 +80,24 @@ async function loadAll() {
   var st = await N.call('state.load');
   app = merge(defaults(), st.app ? JSON.parse(st.app) : null);
   if (st.meta) { try { meta = JSON.parse(st.meta); } catch (e) { } }
-  if (!meta.albums || !meta.albums.length) meta.albums = [{ id: 'a0', name: 'Importados' }];
+  if (!meta.albums) meta.albums = [];
   if (!meta.items) meta.items = [];
+  organize();
+  if (!app.migDel) { app.migDel = true; app.settings.deleteOriginal = true; }
   app.sec.hasPin = !!st.hasPin;
+}
+
+var EXT_MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic', mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', mkv: 'video/x-matroska', webm: 'video/webm', '3gp': 'video/3gpp', avi: 'video/x-msvideo', opus: 'audio/ogg', ogg: 'audio/ogg', oga: 'audio/ogg', mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', flac: 'audio/flac', amr: 'audio/amr' };
+function extOf(n) { return String(n || '').split('.').pop().toLowerCase(); }
+/* sem álbum = album ''. A antiga pasta automática "Importados" deixa de existir; tipos errados são corrigidos. */
+function organize() {
+  var old = meta.albums.filter(function (a) { return a.id === 'a0' && a.name === 'Importados'; })[0];
+  if (old) meta.albums = meta.albums.filter(function (a) { return a !== old; });
+  var ids = {}; meta.albums.forEach(function (a) { ids[a.id] = true; });
+  meta.items.forEach(function (i) {
+    if (!ids[i.album]) i.album = '';
+    if (!/^(image|video|audio)\//.test(i.mime || '') && EXT_MIME[extOf(i.name)]) { i.mime = EXT_MIME[extOf(i.name)]; i.type = i.mime.split('/')[0]; }
+  });
 }
 
 /* ---------- utilidades ---------- */
@@ -169,7 +184,7 @@ function resetTo(id) { stack = ['calendar']; if (id !== 'calendar') stack.push(i
 function leave(from) {
   if (from === 'videoPlayer') stopVideo();
   if (from === 'photoViewer') { var pc = $('photoContent'); if (pc) pc.classList.remove('expanded'); }
-  if (from === 'selectItems') selectMode = false;
+  if (from === 'selectItems') { selectMode = false; selected = {}; }
 }
 window.go = go; window.back = back;
 
@@ -447,7 +462,7 @@ function askPin(title, msg, onOk) {
   $('mOk').onclick = submit; inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
   if (bio) $('mBio').onclick = async function () { try { var b = await N.call('bio.prompt'); if (b.ok) { app.sec.fails = 0; closeModal(); onOk(); } } catch (e) { toast('Biometria não disponível.'); } };
 }
-function openGallery() { unlocked = true; needLock = false; resetTo('gallery'); }
+function openGallery() { homeLimit = PAGE; unlocked = true; needLock = false; resetTo('gallery'); }
 function tryOpenGallery() {
   if (!app.sec.hasPin) return;
   askPin('Confirmar identidade', 'Digite seu PIN para continuar.', openGallery);
@@ -480,7 +495,11 @@ var pinVerified = false;
 function liveItems() { return meta.items.filter(function (i) { return !i.trashed; }); }
 function albumById(id) { return meta.albums.filter(function (a) { return a.id === id; })[0]; }
 function itemById(id) { return meta.items.filter(function (i) { return i.id === id; })[0]; }
-function filterItems(list) { return list.filter(function (i) { return galleryFilter === 'Tudo' || (galleryFilter === 'Fotos' ? i.type === 'image' : i.type === 'video'); }); }
+function filterItems(list) { var t = { Fotos: 'image', 'Vídeos': 'video', 'Áudios': 'audio' }[galleryFilter]; return list.filter(function (i) { return !t || i.type === t; }); }
+function looseItems() { return liveItems().filter(function (i) { return !i.album; }); }
+function looseList() { return sortItems(filterItems(looseItems())); }
+var PAGE = 9, homeLimit = PAGE;
+function mediaInner(i) { return i.type === 'audio' ? '<span class="audiotag">' + icon('play') + '<small>' + esc(extOf(i.name).toUpperCase()) + '</small></span>' : '<img class="thumb" loading="lazy" src="' + thumbUrl(i.id) + '" alt="">'; }
 function sortItems(list) {
   var s = app.settings.sortBy, a = list.slice();
   a.sort(function (x, y) { return s === 'old' ? x.added - y.added : s === 'name' ? x.name.localeCompare(y.name) : s === 'size' ? y.size - x.size : y.added - x.added; });
@@ -489,23 +508,28 @@ function sortItems(list) {
 }
 function tileHtml(i, opts) {
   var chk = opts && opts.check ? '<input type="checkbox" class="chk"' + (selected[i.id] ? ' checked' : '') + ' tabindex="-1">' : '';
-  return '<button class="media ' + (i.type === 'video' ? 'video' : '') + '" data-id="' + i.id + '"><img class="thumb" loading="lazy" src="' + thumbUrl(i.id) + '" alt="">' + chk + '</button>';
+  return '<button class="media ' + (i.type === 'video' ? 'video' : '') + '" data-id="' + i.id + '" title="' + esc(i.name) + '">' + mediaInner(i) + chk + '</button>';
 }
 function renderGrid(el, list, opts) {
   var v = app.settings.view;
   el.style.gridTemplateColumns = v === 'l' ? 'repeat(2,1fr)' : v === 'list' ? '1fr' : '';
   if (v === 'list') {
-    el.innerHTML = list.map(function (i) { return '<button class="row" data-id="' + i.id + '" style="margin:3px 0"><span class="media ' + (i.type === 'video' ? 'video' : '') + '" style="width:52px;height:52px;flex:none;border-radius:8px"><img class="thumb" loading="lazy" src="' + thumbUrl(i.id) + '" alt=""></span><span>' + esc(i.name) + '<span class="sub">' + fmtBytes(i.size) + '</span></span>' + ((opts && opts.check) ? '<input type="checkbox" class="chk" style="position:static;margin-left:auto"' + (selected[i.id] ? ' checked' : '') + ' tabindex="-1">' : '') + '</button>'; }).join('');
+    el.innerHTML = list.map(function (i) { return '<button class="row" data-id="' + i.id + '" style="margin:3px 0"><span class="media ' + (i.type === 'video' ? 'video' : '') + '" style="width:52px;height:52px;flex:none;border-radius:8px">' + mediaInner(i) + '</span><span>' + esc(i.name) + '<span class="sub">' + fmtBytes(i.size) + '</span></span>' + ((opts && opts.check) ? '<input type="checkbox" class="chk" style="position:static;margin-left:auto"' + (selected[i.id] ? ' checked' : '') + ' tabindex="-1">' : '') + '</button>'; }).join('');
   } else el.innerHTML = list.map(function (i) { return tileHtml(i, opts); }).join('');
 }
 function drawGallery() {
   var items = liveItems();
   $('albums').innerHTML = meta.albums.map(function (a) {
-    var its = items.filter(function (i) { return i.album === a.id; }), c = its[its.length - 1];
+    var its = items.filter(function (i) { return i.album === a.id; }), c = its.filter(function (i) { return i.type !== 'audio'; }).pop();
     return '<button class="album" data-album="' + a.id + '"><div class="cover">' + (c ? '<img class="thumb" src="' + thumbUrl(c.id) + '" alt="">' : icon('image')) + '</div><div class="albuminfo"><b>' + esc(a.name) + '</b><small>' + its.length + ' itens</small></div></button>';
   }).join('');
-  var rec = sortItems(filterItems(items)).slice(0, 9);
-  renderGrid($('recent'), rec);
+  var loose = looseList();
+  renderGrid($('recent'), loose.slice(0, homeLimit));
+  $('btnMore').style.display = loose.length > homeLimit ? '' : 'none';
+  $('btnMore').textContent = 'Mostrar mais (' + (loose.length - homeLimit) + ')';
+  $('btnLooseSelect').style.display = loose.length ? '' : 'none';
+  $('looseEmpty').style.display = loose.length ? 'none' : 'block';
+  $('albumsEmpty').style.display = meta.albums.length ? 'none' : 'block';
   qa('.tab').forEach(function (t) { t.classList.toggle('active', t.textContent.trim() === galleryFilter); });
 }
 function drawAll() {
@@ -529,8 +553,9 @@ function drawTrash() {
   var list = meta.items.filter(function (i) { return i.trashed; }).sort(function (a, b) { return b.trashed - a.trashed; });
   renderGrid($('trashGrid'), list); $('trashEmpty').style.display = list.length ? 'none' : 'block';
 }
+function selectScope() { return stack.indexOf('albumDetail') >= 0 ? liveItems().filter(function (i) { return i.album === curAlbum; }) : looseItems(); }
 function drawSelect() {
-  var list = sortItems(liveItems()), box = $('selectGrid');
+  var list = sortItems(selectScope()), box = $('selectGrid');
   renderGrid(box, list, { check: true });
   var n = Object.keys(selected).length; $('selTitle').textContent = n ? n + ' selecionados' : 'Selecionar itens';
 }
@@ -545,7 +570,7 @@ function runGallerySearch() {
   renderGrid(g, f);
   if (al.length) g.insertAdjacentHTML('afterbegin', '');
 }
-function setFilter(f, el) { galleryFilter = f; drawGallery(); if (topScreen() === 'allMedia') drawAll(); }
+function setFilter(f, el) { galleryFilter = f; homeLimit = PAGE; drawGallery(); if (topScreen() === 'allMedia') drawAll(); }
 window.setFilter = setFilter;
 function drawGallerySettings() {
   toggleEl($('tgVideosFirst'), app.settings.videosFirst); toggleEl($('tgConfirmDel'), app.settings.confirmDelete); toggleEl($('tgShots'), app.settings.blockShots);
@@ -554,14 +579,21 @@ function drawGallerySettings() {
 }
 async function drawStorage() {
   var ph = 0, vd = 0;
-  meta.items.forEach(function (i) { if (i.type === 'video') vd += i.size; else ph += i.size; });
-  $('stUsed').textContent = fmtBytes(ph + vd);
-  $('stSplit').textContent = 'Fotos: ' + fmtBytes(ph) + ' · Vídeos: ' + fmtBytes(vd);
-  try { var s = await N.call('storage.info'); $('stFree').textContent = 'Espaço livre no aparelho: ' + fmtBytes(s.free); var tot = ph + vd + s.free; $('stBar').style.width = Math.min(100, Math.round((ph + vd) * 100 / Math.max(1, tot))) + '%'; } catch (e) { }
+  var au = 0; meta.items.forEach(function (i) { if (i.type === 'video') vd += i.size; else if (i.type === 'audio') au += i.size; else ph += i.size; });
+  $('stUsed').textContent = fmtBytes(ph + vd + au);
+  $('stSplit').textContent = 'Fotos: ' + fmtBytes(ph) + ' · Vídeos: ' + fmtBytes(vd) + ' · Áudios: ' + fmtBytes(au);
+  try { var s = await N.call('storage.info'); $('stFree').textContent = 'Espaço livre no aparelho: ' + fmtBytes(s.free); var tot = ph + vd + au + s.free; $('stBar').style.width = Math.min(100, Math.round((ph + vd + au) * 100 / Math.max(1, tot))) + '%'; } catch (e) { }
 }
 function pickAlbumModal(title, onPick) {
-  modalHtml('<h3>' + esc(title) + '</h3><select class="field" id="destAlbum">' + meta.albums.map(function (a) { return '<option value="' + a.id + '">' + esc(a.name) + '</option>'; }).join('') + '</select><div class="actions"><button class="secondary" id="mCancel">Cancelar</button><button class="primary" id="mOk">Mover</button></div>');
-  $('mCancel').onclick = closeModal; $('mOk').onclick = function () { var v = $('destAlbum').value; closeModal(); onPick(v); };
+  modalHtml('<h3>' + esc(title) + '</h3><select class="field" id="destAlbum">' + meta.albums.map(function (a) { return '<option value="' + a.id + '">' + esc(a.name) + '</option>'; }).join('') + '<option value="+">+ Novo álbum</option><option value="">Sem álbum</option></select><input class="field" id="destNew" placeholder="Nome do novo álbum"><div class="actions"><button class="secondary" id="mCancel">Cancelar</button><button class="primary" id="mOk">Mover</button></div>');
+  var sync = function () { $('destNew').style.display = $('destAlbum').value === '+' ? '' : 'none'; };
+  $('destAlbum').onchange = sync; sync();
+  $('mCancel').onclick = closeModal;
+  $('mOk').onclick = function () {
+    var v = $('destAlbum').value;
+    if (v === '+') { var n = $('destNew').value.trim(); if (!n) { toast('Digite o nome do álbum.'); return; } v = uid('a'); meta.albums.push({ id: v, name: n }); }
+    closeModal(); onPick(v);
+  };
 }
 function modal(type) {
   if (type === 'newAlbum') {
@@ -570,7 +602,7 @@ function modal(type) {
     $('mOk').onclick = function () { var n = $('newAlbumName').value.trim(); if (!n) return; meta.albums.push({ id: uid('a'), name: n }); saveMeta(); closeModal(); drawGallery(); toast('Salvo'); };
   } else if (type === 'albumOptions') {
     var a = albumById(curAlbum);
-    modalHtml('<h3>Opções do álbum</h3><button class="row" id="mRen">' + icon('edit') + ' Renomear álbum</button>' + (curAlbum !== 'a0' ? '<button class="row danger" id="mDel">' + icon('trash') + ' Excluir álbum</button>' : '') + '<button class="secondary full" id="mCancel">Fechar</button>');
+    modalHtml('<h3>Opções do álbum</h3><button class="row" id="mRen">' + icon('edit') + ' Renomear álbum</button>' + '<button class="row danger" id="mDel">' + icon('trash') + ' Excluir álbum</button>' + '<button class="secondary full" id="mCancel">Fechar</button>');
     $('mCancel').onclick = closeModal;
     $('mRen').onclick = function () {
       modalHtml('<h3>Renomear álbum</h3><input class="field" id="fieldRenameAlbum" value="' + esc(a.name) + '"><div class="actions"><button class="secondary" id="mCancel">Cancelar</button><button class="primary" id="mOk">Salvar</button></div>');
@@ -622,7 +654,7 @@ function openMedia(id, ctx, replace) {
   var it = itemById(id); if (!it) return;
   curId = id;
   if (ctx) ctxIds = ctx;
-  var target = it.type === 'video' ? 'videoPlayer' : 'photoViewer';
+  var target = it.type === 'image' ? 'photoViewer' : 'videoPlayer';
   if (replace || topScreen() === 'photoViewer' || topScreen() === 'videoPlayer') { leave(topScreen()); replaceTop(target); } else go(target);
 }
 function drawPhoto() {
@@ -636,12 +668,14 @@ ENTER.photoViewer = function () { drawPhoto(); };
 var vid = null;
 ENTER.videoPlayer = function () {
   var it = itemById(curId); if (!it) return;
-  $('videoContent').innerHTML = '<video id="vid" playsinline preload="metadata" src="' + mediaUrl(it.id) + '"></video>';
+  var aud = it.type === 'audio';
+  $('videoContent').innerHTML = aud ? '<div class="audiobox">' + icon('play') + '<b>' + esc(it.name) + '</b><audio id="vid" preload="metadata" src="' + mediaUrl(it.id) + '"></audio></div>' : '<video id="vid" playsinline preload="metadata" src="' + mediaUrl(it.id) + '"></video>';
+  $('vidFull').style.display = aud ? 'none' : '';
   vid = $('vid'); $('videoTitle').textContent = it.name.length > 22 ? it.name.slice(0, 20) + '…' : it.name;
   vid.addEventListener('timeupdate', function () { $('vidBar').style.width = (vid.duration ? vid.currentTime * 100 / vid.duration : 0) + '%'; $('vidTime').textContent = fmtTime(vid.currentTime) + ' / ' + fmtTime(vid.duration); });
   vid.addEventListener('play', function () { $('vidPlay').innerHTML = icon('pause'); });
   vid.addEventListener('pause', function () { $('vidPlay').innerHTML = icon('play'); });
-  vid.addEventListener('error', function () { toast('Não foi possível reproduzir este vídeo.'); });
+  vid.addEventListener('error', function () { toast(aud ? 'Este formato de áudio não toca no app.' : 'Não foi possível reproduzir este vídeo.'); });
   $('vidPlay').innerHTML = icon('play'); $('vidBar').style.width = '0%';
   vid.play().catch(function () { });
 };
@@ -655,16 +689,16 @@ function drawMediaDetails() {
   var it = itemById(curId); if (!it) { back(); return; }
   var al = albumById(it.album);
   $('mdNameV').textContent = it.name; $('mdDate').textContent = fmtDate(dkey(new Date(it.added))) + ' ' + pad(new Date(it.added).getHours()) + ':' + pad(new Date(it.added).getMinutes());
-  $('mdAlbumV').textContent = al ? al.name : '—'; $('mdSize').textContent = fmtBytes(it.size) + (it.w ? ' · ' + it.w + '×' + it.h : '');
-  $('mdType').textContent = it.type === 'video' ? 'Vídeo' : 'Foto';
+  $('mdAlbumV').textContent = al ? al.name : 'Sem álbum'; $('mdSize').textContent = fmtBytes(it.size) + (it.w ? ' · ' + it.w + '×' + it.h : '');
+  $('mdType').textContent = it.type === 'video' ? 'Vídeo' : it.type === 'audio' ? 'Áudio' : 'Foto';
 }
 
 /* ---------- importação ---------- */
 var imp = { cancel: false, total: 0, done: 0, bytes: 0, totalBytes: 0, cur: 0 };
-async function startImport(albumId) {
+async function startImport() {
   var picks; try { picks = await N.call('pick.media'); } catch (e) { toast('Não foi possível abrir o seletor.'); return; }
   if (!picks || !picks.length) return;
-  await importList(picks, albumId || curAlbum || 'a0');
+  await importList(picks, stack.indexOf('albumDetail') >= 0 ? curAlbum : '');
 }
 async function importList(picks, albumId, quiet) {
   imp = { cancel: false, total: picks.length, done: 0, bytes: 0, totalBytes: picks.reduce(function (s, p) { return s + (p.size || 0); }, 0), cur: 0 };
@@ -675,7 +709,7 @@ async function importList(picks, albumId, quiet) {
     if (!quiet) { $('imFile').textContent = p.name; updImp(); }
     try {
       var r = await N.call('vault.import', { uri: p.uri, name: p.name, size: p.size, mime: p.mime, del: !!app.settings.deleteOriginal, idx: i });
-      var it = { id: r.id, name: r.name || p.name, type: r.type, mime: p.mime, size: r.size, w: r.w || 0, h: r.h || 0, added: Date.now() + i, album: albumId, fav: false, trashed: 0 };
+      var it = { id: r.id, name: r.name || p.name, type: r.type, mime: r.mime || p.mime, size: r.size, w: r.w || 0, h: r.h || 0, added: Date.now() + i, album: albumId, fav: false, trashed: 0 };
       meta.items.push(it); added.push(it); imp.done++; imp.bytes += (p.size || r.size); if (r.deleted) deleted++; else kept++;
     } catch (e) { if (e.code === 'CANCELED') { imp.cancel = true; } else failed++; }
     if (!quiet) updImp();
@@ -724,7 +758,9 @@ async function shareMode() {
   $('shareReceiveProgress').style.width = '0%';
   var total = files.reduce(function (s, f) { return s + (f.size || 0); }, 0); shareState.doneBytes = 0; shareState.total = total;
   evHandlers.prog = function (p) { if (p.kind === 'imp') { p.total = total; shareProg(p); } };
-  var res = await importList(files, 'a0', true);
+  if (app.settings.deleteOriginal) await ensureDeleteAccess();
+  var res = await importList(files, '', true);
+  await saveMetaNow(); await saveAppNow();
   $('shareReceiveCard').style.display = 'none';
   if (res.added === files.length && res.failed === 0) {
     var d = $('shareReceiveDone'); qs('h2', d).textContent = app.settings.deleteOriginal ? (res.deleted === res.added ? 'Concluído. Original removido do telefone' : 'Concluído. Não foi possível remover o original do telefone') : 'Concluído. Original mantido no telefone';
@@ -732,6 +768,18 @@ async function shareMode() {
   } else {
     var er = $('shareReceiveError'); qs('h2', er).textContent = 'Não foi possível verificar a cópia. O original foi mantido.'; er.style.display = 'block'; addShareBack(er);
   }
+}
+/* sem "acesso a todos os arquivos" o Android não deixa apagar o original */
+async function ensureDeleteAccess() {
+  var ok = async function () { try { return !!(await N.call('perm.status')).allFiles; } catch (e) { return true; } };
+  if (await ok()) return;
+  await new Promise(function (done) {
+    var finish = function () { evHandlers.resume = old; closeModal(); done(); }, old = evHandlers.resume;
+    modalHtml('<h3>Permitir apagar o original</h3><p>Para remover o arquivo do telefone depois de guardar, libere o acesso a todos os arquivos.</p><div class="actions"><button class="secondary" id="mCancel">Manter original</button><button class="primary" id="mOk">Permitir</button></div>');
+    $('mCancel').onclick = finish;
+    $('mOk').onclick = function () { N.call('perm.requestAll').catch(function () { }); };
+    evHandlers.resume = async function () { if (await ok()) finish(); };
+  });
 }
 function addShareBack(box) {
   if (qs('button', box)) { qs('button', box).onclick = function () { N.call('app.finish').catch(function () { }); }; return; }
@@ -992,7 +1040,7 @@ function wire() {
   delegate('albums', '.album', function (t) { curAlbum = t.getAttribute('data-album'); go('albumDetail'); });
   ['recent', 'allGrid', 'favGrid', 'albumGrid', 'searchGrid'].forEach(function (id) {
     delegate(id, '[data-id]', function (t) {
-      var ids = id === 'recent' ? sortItems(filterItems(liveItems())).slice(0, 9).map(function (i) { return i.id; }) : ctxIds;
+      var ids = id === 'recent' ? looseList().map(function (i) { return i.id; }) : ctxIds;
       openMedia(t.getAttribute('data-id'), ids);
     });
   });
@@ -1000,7 +1048,7 @@ function wire() {
     trashSelId = t.getAttribute('data-id'); var it = itemById(trashSelId); if (!it) return;
     modalHtml('<h3>' + esc(it.name) + '</h3><button class="row" id="mRest">Restaurar</button><button class="row danger" id="mDelF">Excluir definitivamente</button><button class="secondary full" id="mCancel">Cancelar</button>');
     $('mCancel').onclick = closeModal;
-    $('mRest').onclick = function () { it.trashed = 0; if (!albumById(it.album)) it.album = 'a0'; saveMeta(); closeModal(); drawTrash(); toast('Restaurado'); };
+    $('mRest').onclick = function () { it.trashed = 0; if (!albumById(it.album)) it.album = ''; saveMeta(); closeModal(); drawTrash(); toast('Restaurado'); };
     $('mDelF').onclick = function () { closeModal(); confirmBox('Excluir definitivamente?', 'Esta mídia não poderá ser recuperada.', 'Excluir', async function () { await deleteForever([it.id]); drawTrash(); }); };
   });
   on('btnEmptyTrash', 'click', function () {
@@ -1009,13 +1057,15 @@ function wire() {
     confirmBox('Esvaziar lixeira?', 'Os arquivos serão excluídos definitivamente.', 'Esvaziar', async function () { await deleteForever(ids); drawTrash(); toast('Lixeira esvaziada'); });
   });
   on('gallerySearchInput', 'input', runGallerySearch);
-  on('filePicker', 'click', function (e) { e.preventDefault(); startImport(curAlbum); });
+  on('filePicker', 'click', function (e) { e.preventDefault(); startImport(); });
   on('btnImportDone', 'click', function () { stack = ['calendar', 'gallery']; showScreen('gallery'); enter('gallery', {}); });
   on('btnImCancel', 'click', function () { confirmBox('Cancelar importação?', 'Os arquivos já importados permanecem na galeria.', 'Cancelar importação', function () { imp.cancel = true; N.call('vault.cancel').catch(function () { }); }); });
   on('btnImDone', 'click', function () { stack = ['calendar', 'gallery']; if (curAlbum && topScreen() !== 'gallery') { } showScreen('gallery'); enter('gallery', {}); });
+  on('btnMore', 'click', function () { homeLimit += PAGE * 2; drawGallery(); });
+  on('btnLooseSelect', 'click', function () { go('selectItems'); });
   /* seleção */
   delegate('selectGrid', '[data-id]', function (t) { var id = t.getAttribute('data-id'); if (selected[id]) delete selected[id]; else selected[id] = true; drawSelect(); });
-  on('btnSelAll', 'click', function () { liveItems().forEach(function (i) { selected[i.id] = true; }); drawSelect(); });
+  on('btnSelAll', 'click', function () { selectScope().forEach(function (i) { selected[i.id] = true; }); drawSelect(); });
   on('btnSelFav', 'click', function () { var ids = Object.keys(selected); if (!ids.length) { toast('Selecione ao menos um item.'); return; } ids.forEach(function (id) { var i = itemById(id); if (i) i.fav = true; }); saveMeta(); toast('Itens adicionados aos favoritos'); });
   on('btnSelMove', 'click', function () { var ids = Object.keys(selected); if (!ids.length) { toast('Selecione ao menos um item.'); return; } pickAlbumModal('Mover para álbum', function (v) { ids.forEach(function (id) { var i = itemById(id); if (i) i.album = v; }); saveMeta(); selected = {}; drawSelect(); toast('Salvo'); }); });
   on('btnSelDelete', 'click', function () { var ids = Object.keys(selected); if (!ids.length) { toast('Selecione ao menos um item.'); return; } trashItems(ids, false); });

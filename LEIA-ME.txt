@@ -70,3 +70,9 @@ REGISTRO (acrescente no fim, mais recente embaixo)
 02/12/2026 chat do deploy: build de conferencia com a chave nova (passou).
 02/12/2026 Claude (chat de conversa): conferi o commit 2f18316 do chat do deploy: historico foi refeito em um unico commit limpo (some a chave antiga e o usuario 'ci' de Contributors), build passou. Regra 4 continua valendo daqui para frente: sem novo force push.
 02/12/2026 Claude (chat de conversa): V7.1 aplicado no index.html = so troca dos icones pelos desenhados no ChatGPT (mascara embutida, sem arquivo novo); ids, onclick e app.js intocados; versionCode 4.
+04/12/2026 Claude (chat de conversa): versionCode 5. Video no cofre voltou a
+  tocar (WebView ja aplica o Range: fluxo do byte 0 com available/skip);
+  apagar original vindo de gerenciador de arquivos (Apagador.java, confere
+  SHA-256) e ligado por padrao; audios (opus, mp3, m4a...); removidos "Todos os
+  arquivos" e o album automatico "Importados"; inicio mostra "sem album" com
+  "Mostrar mais".

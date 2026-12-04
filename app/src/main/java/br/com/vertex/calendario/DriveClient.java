@@ -389,8 +389,9 @@ final class DriveClient {
         for (int i = 0; i < items.length(); i++) {
             JSONObject o = items.getJSONObject(i);
             boolean vid = "video".equals(o.optString("type"));
+            boolean aud = "audio".equals(o.optString("type"));
             if (vid && !incVideos) continue;
-            if (!vid && !incPhotos) continue;
+            if (!vid && !aud && !incPhotos) continue;
             String id = o.getString("id");
             File b = vault.bin(id);
             if (!b.exists()) continue;
@@ -398,7 +399,7 @@ final class DriveClient {
             wanted.add(id + ".bin");
             if (vault.thumb(id).exists()) wanted.add(id + ".th");
             included += b.length();
-            if (vid) videos++; else photos++;
+            if (vid) videos++; else if (!aud) photos++;
             Remote r = remote.get(id + ".bin");
             if (r == null || r.size != b.length()) {
                 todo.add(id);
@@ -549,7 +550,7 @@ final class DriveClient {
             }
             keep.put(o);
             bytes += lb.length();
-            if ("video".equals(o.optString("type"))) videos++; else photos++;
+            if ("video".equals(o.optString("type"))) videos++; else if (!"audio".equals(o.optString("type"))) photos++;
             done++;
             try {
                 sink.emit("prog", new JSONObject().put("kind", "rs").put("phase", "files").put("done", done).put("total", total));

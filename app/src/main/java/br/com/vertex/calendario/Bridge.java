@@ -218,7 +218,7 @@ final class Bridge {
                 a.runOnUiThread(new Runnable() {
                     public void run() {
                         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
-                                .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/*"}).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                                .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/*", "audio/*", "application/ogg"}).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                         a.startActivityForResult(i, REQ_PICK);
                     }
                 });
