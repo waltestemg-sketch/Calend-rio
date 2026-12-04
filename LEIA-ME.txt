@@ -83,3 +83,6 @@ REGISTRO (acrescente no fim, mais recente embaixo)
 04/12/2026 Claude (chat de conversa): versionCode 7. Atualizacao baixa com o
   app aberto e instala quando o usuario sai (permissao
   UPDATE_PACKAGES_WITHOUT_USER_ACTION).
+04/12/2026 Claude (chat de conversa): versionCode 8. "Salvar no celular" (menu
+  da midia e em Selecionar) para Pictures|Movies|Music/Restaurados, com
+  conferencia SHA-256 e opcao de tirar do cofre (Exportador.java).

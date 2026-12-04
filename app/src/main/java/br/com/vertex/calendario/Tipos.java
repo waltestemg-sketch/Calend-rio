@@ -25,6 +25,11 @@ final class Tipos {
         return null;
     }
 
+    static String extensao(String mime) {
+        for (String[] e : EXT) if (e[1].equals(mime)) return e[0];
+        return mime.startsWith("video/") ? "mp4" : mime.startsWith("audio/") ? "mp3" : "jpg";
+    }
+
     static String tipo(String mime) {
         return mime.startsWith("video/") ? "video" : mime.startsWith("audio/") ? "audio" : "image";
     }

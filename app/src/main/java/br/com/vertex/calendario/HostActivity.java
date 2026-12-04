@@ -231,7 +231,6 @@ public abstract class HostActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        external = false;
         if (ready) ev("resume", "{}");
     }
 

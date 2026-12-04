@@ -616,11 +616,12 @@ function modal(type) {
     };
   } else if (type === 'mediaOptions') {
     var it = itemById(curId);
-    modalHtml('<h3>Opções da mídia</h3><button class="row" id="mFav">' + icon('star') + ' ' + (it && it.fav ? 'Desfavoritar' : 'Favoritar') + '</button><button class="row" id="mDet">' + icon('info') + ' Detalhes</button><button class="row" id="mMove">' + icon('folder') + ' Mover para álbum</button><button class="row danger" id="mTrash">' + icon('trash') + ' Mover para lixeira</button><button class="secondary full" id="mCancel">Cancelar</button>');
+    modalHtml('<h3>Opções da mídia</h3><button class="row" id="mFav">' + icon('star') + ' ' + (it && it.fav ? 'Desfavoritar' : 'Favoritar') + '</button><button class="row" id="mDet">' + icon('info') + ' Detalhes</button><button class="row" id="mMove">' + icon('folder') + ' Mover para álbum</button><button class="row" id="mSave">' + icon('download') + ' Salvar no celular</button><button class="row danger" id="mTrash">' + icon('trash') + ' Mover para lixeira</button><button class="secondary full" id="mCancel">Cancelar</button>');
     $('mCancel').onclick = closeModal;
     $('mFav').onclick = function () { closeModal(); toggleFav(curId); };
     $('mDet').onclick = function () { closeModal(); go('mediaDetails'); };
     $('mMove').onclick = function () { closeModal(); pickAlbumModal('Mover para álbum', function (v) { var x = itemById(curId); if (x) { x.album = v; saveMeta(); toast('Salvo'); } }); };
+    $('mSave').onclick = function () { closeModal(); exportItems([curId]); };
     $('mTrash').onclick = function () { closeModal(); trashItems([curId], true); };
   }
 }
@@ -639,6 +640,36 @@ function trashItems(ids, fromViewer) {
     else { var t = topScreen(); enter(t, { back: true }); }
   };
   if (app.settings.confirmDelete) confirmBox('Excluir itens?', ids.length > 1 ? 'Os itens serão movidos para a lixeira.' : 'O item será movido para a lixeira.', 'Mover para lixeira', go2); else go2();
+}
+/* devolver para o telefone */
+var exporting = false;
+async function exportItems(ids) {
+  if (exporting || !ids.length) return;
+  if (!(await ensureAccess('Permitir salvar no celular', 'Para gravar o arquivo no telefone, libere o acesso a todos os arquivos.', 'Cancelar'))) return;
+  exporting = true; if (vid) vid.pause();
+  var ok = [], dirs = [], failed = 0, stop = false;
+  for (var i = 0; i < ids.length && !stop; i++) {
+    var it = itemById(ids[i]); if (!it) continue;
+    modalHtml('<h3>Salvando no celular</h3><p>' + (i + 1) + ' de ' + ids.length + ' · ' + esc(it.name) + '</p>' + (ids.length > 1 ? '<div class="actions"><button class="secondary" id="mStop">Parar</button></div>' : ''));
+    if ($('mStop')) $('mStop').onclick = function () { stop = true; this.textContent = 'Parando…'; };
+    try { var r = await N.call('vault.export', { id: it.id, name: it.name }); ok.push(it.id); if (dirs.indexOf(r.path) < 0) dirs.push(r.path); } catch (e) { failed++; }
+  }
+  exporting = false; closeModal();
+  if (!unlocked) return;
+  if (!ok.length) { if (failed) infoBox('Não foi possível salvar', 'Nada foi retirado do cofre. Confira o espaço livre e a permissão de arquivos.'); return; }
+  modalHtml('<h3>Salvo no celular</h3><p>' + ok.length + (ok.length === 1 ? ' arquivo em ' : ' arquivos em ') + esc(dirs.join(', ')) + '.' + (failed ? ' ' + failed + ' não puderam ser salvos e continuam no cofre.' : '') + '</p><div class="actions"><button class="secondary" id="mCancel">Manter no cofre</button><button class="primary" id="mOk">Tirar do cofre</button></div>');
+  var done = function () { selected = {}; if (topScreen() === 'selectItems') drawSelect(); };
+  $('mCancel').onclick = function () { closeModal(); done(); };
+  $('mOk').onclick = async function () {
+    closeModal();
+    var t = topScreen(), pos = ctxIds.indexOf(curId);
+    if (t === 'videoPlayer') stopVideo();
+    await deleteForever(ok);
+    ctxIds = ctxIds.filter(function (x) { return ok.indexOf(x) < 0; });
+    selected = {};
+    if (t === 'photoViewer' || t === 'videoPlayer' || t === 'mediaDetails') back(); else enter(t, { back: true });
+    toast('Retirado do cofre');
+  };
 }
 async function deleteForever(ids) {
   for (var i = 0; i < ids.length; i++) { try { await N.call('vault.delete', { id: ids[i] }); } catch (e) { } }
@@ -781,7 +812,7 @@ async function shareMode() {
   $('shareReceiveProgress').style.width = '0%';
   var total = files.reduce(function (s, f) { return s + (f.size || 0); }, 0); shareState.doneBytes = 0; shareState.total = total;
   evHandlers.prog = function (p) { if (p.kind === 'imp') { p.total = total; shareProg(p); } };
-  if (app.settings.deleteOriginal) await ensureDeleteAccess();
+  if (app.settings.deleteOriginal) await ensureAccess('Permitir apagar o original', 'Para remover o arquivo do telefone depois de guardar, libere o acesso a todos os arquivos.', 'Manter original');
   var res = await importList(files, '', true);
   await saveMetaNow(); await saveAppNow();
   $('shareReceiveCard').style.display = 'none';
@@ -792,16 +823,16 @@ async function shareMode() {
     var er = $('shareReceiveError'); qs('h2', er).textContent = 'Não foi possível verificar a cópia. O original foi mantido.'; er.style.display = 'block'; addShareBack(er);
   }
 }
-/* sem "acesso a todos os arquivos" o Android não deixa apagar o original */
-async function ensureDeleteAccess() {
+/* sem "acesso a todos os arquivos" o Android não deixa apagar nem gravar */
+async function ensureAccess(title, msg, noLabel) {
   var ok = async function () { try { return !!(await N.call('perm.status')).allFiles; } catch (e) { return true; } };
-  if (await ok()) return;
-  await new Promise(function (done) {
-    var finish = function () { evHandlers.resume = old; closeModal(); done(); }, old = evHandlers.resume;
-    modalHtml('<h3>Permitir apagar o original</h3><p>Para remover o arquivo do telefone depois de guardar, libere o acesso a todos os arquivos.</p><div class="actions"><button class="secondary" id="mCancel">Manter original</button><button class="primary" id="mOk">Permitir</button></div>');
-    $('mCancel').onclick = finish;
+  if (await ok()) return true;
+  return new Promise(function (done) {
+    var old = evHandlers.resume, finish = function (v) { evHandlers.resume = old; closeModal(); done(v); };
+    modalHtml('<h3>' + esc(title) + '</h3><p>' + esc(msg) + '</p><div class="actions"><button class="secondary" id="mCancel">' + esc(noLabel) + '</button><button class="primary" id="mOk">Permitir</button></div>');
+    $('mCancel').onclick = function () { finish(false); };
     $('mOk').onclick = function () { N.call('perm.requestAll').catch(function () { }); };
-    evHandlers.resume = async function () { if (await ok()) finish(); };
+    evHandlers.resume = async function () { if (await ok()) finish(true); };
   });
 }
 function addShareBack(box) {
@@ -1091,6 +1122,7 @@ function wire() {
   on('btnSelAll', 'click', function () { selectScope().forEach(function (i) { selected[i.id] = true; }); drawSelect(); });
   on('btnSelFav', 'click', function () { var ids = Object.keys(selected); if (!ids.length) { toast('Selecione ao menos um item.'); return; } ids.forEach(function (id) { var i = itemById(id); if (i) i.fav = true; }); saveMeta(); toast('Itens adicionados aos favoritos'); });
   on('btnSelMove', 'click', function () { var ids = Object.keys(selected); if (!ids.length) { toast('Selecione ao menos um item.'); return; } pickAlbumModal('Mover para álbum', function (v) { ids.forEach(function (id) { var i = itemById(id); if (i) i.album = v; }); saveMeta(); selected = {}; drawSelect(); toast('Salvo'); }); });
+  on('btnSelSave', 'click', function () { var ids = Object.keys(selected); if (!ids.length) { toast('Selecione ao menos um item.'); return; } exportItems(ids); });
   on('btnSelDelete', 'click', function () { var ids = Object.keys(selected); if (!ids.length) { toast('Selecione ao menos um item.'); return; } trashItems(ids, false); });
   /* visualizador */
   on('btnPhotoFav', 'click', function () { toggleFav(curId); });

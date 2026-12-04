@@ -57,7 +57,7 @@ final class Bridge {
             public void run() {
                 try {
                     JSONObject in = new JSONObject(args == null || args.isEmpty() ? "{}" : args);
-                    boolean longo = m.equals("vault.import") || m.equals("drive.backup") || m.equals("drive.restore");
+                    boolean longo = m.equals("vault.import") || m.equals("vault.export") || m.equals("drive.backup") || m.equals("drive.restore");
                     Object r;
                     if (longo) Atualizador.OCUPADO.incrementAndGet();
                     try {
@@ -197,7 +197,7 @@ final class Bridge {
                 return JSONObject.NULL;
             case "perm.openSettings":
                 a.external = true;
-                a.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + a.getPackageName())));
+                a.startActivityForResult(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + a.getPackageName())), REQ_ALLFILES);
                 return JSONObject.NULL;
             case "perm.notif":
                 if (Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS)) {
@@ -245,6 +245,8 @@ final class Bridge {
             case "vault.cancel":
                 if (importer != null) importer.cancel = true;
                 return JSONObject.NULL;
+            case "vault.export":
+                return Exportador.salvar(a, in.getString("id").replaceAll("[^0-9a-f]", ""), in.optString("name", "arquivo"));
             case "vault.delete":
                 v.delete(in.getString("id").replaceAll("[^0-9a-f]", ""));
                 return JSONObject.NULL;
@@ -313,7 +315,10 @@ final class Bridge {
         ArrayList<String> need = new ArrayList<>();
         for (String p : ps) if (!granted(p)) need.add(p);
         if (!need.isEmpty()) a.requestPermissions(need.toArray(new String[0]), REQ_MEDIA);
-        else openAllFiles();
+        else {
+            a.external = false;
+            openAllFiles();
+        }
     }
 
     private void openAllFiles() {
