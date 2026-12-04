@@ -1,0 +1,39 @@
+127.0.0.1 - - [04/Dec/2026 11:28:28] "GET /latest.json HTTP/1.1" 200 -
+127.0.0.1 - - [04/Dec/2026 11:28:28] "GET /Calendario.apk HTTP/1.1" 200 -
+127.0.0.1 - - [04/Dec/2026 11:29:07] "GET /latest.json HTTP/1.1" 200 -
+127.0.0.1 - - [04/Dec/2026 11:29:07] "GET /Calendario.apk HTTP/1.1" 200 -
+Performing Streamed Install
+Success
+versao 7 -> 8 | tela: mCurrentFocus=Window{c14869a u0 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity}
+ 550 E PackageManager: java.util.concurrent.TimeoutException: [Optimistic Bind] Didn't bind to resolver in time!
+12-04 11:28:26.074   522   550 E PackageManager: 	at com.android.server.pm.InstantAppResolverConnection.waitForBindLocked(InstantAppResolverConnection.java:160)
+12-04 11:28:26.074   522   550 E PackageManager: 	at com.android.server.pm.InstantAppResolverConnection.bind(InstantAppResolverConnection.java:225)
+12-04 11:28:26.074   522   550 E PackageManager: 	at com.android.server.pm.InstantAppResolverConnection.lambda$optimisticBind$0(InstantAppResolverConnection.java:255)
+12-04 11:28:26.074   522   550 E PackageManager: 	at com.android.server.pm.InstantAppResolverConnection.$r8$lambda$kGQeuNdbvFwGn-CghEuSr5znX00(InstantAppResolverConnection.java:0)
+12-04 11:28:26.074   522   550 E PackageManager: 	at com.android.server.pm.InstantAppResolverConnection$$ExternalSyntheticLambda0.run(R8$$SyntheticClass:0)
+12-04 11:28:26.074   522   550 E PackageManager: 	at android.os.Handler.handleCallback(Handler.java:958)
+12-04 11:28:26.074   522   550 E PackageManager: 	at android.os.Handler.dispatchMessage(Handler.java:99)
+12-04 11:28:26.074   522   550 E PackageManager: 	at android.os.Looper.loopOnce(Looper.java:205)
+12-04 11:28:26.074   522   550 E PackageManager: 	at android.os.Looper.loop(Looper.java:294)
+12-04 11:28:26.074   522   550 E PackageManager: 	at android.os.HandlerThread.run(HandlerThread.java:67)
+12-04 11:28:55.947   522   575 E PackageManager: No required verifiers
+versao 8 -> 9 | tela: mCurrentFocus=Window{c14869a u0 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity}
+ 550 E PackageManager: java.util.concurrent.TimeoutException: [Optimistic Bind] Didn't bind to resolver in time!
+12-04 11:29:01.350   522   550 E PackageManager: 	at com.android.server.pm.InstantAppResolverConnection.waitForBindLocked(InstantAppResolverConnection.java:160)
+12-04 11:29:01.350   522   550 E PackageManager: 	at com.android.server.pm.InstantAppResolverConnection.bind(InstantAppResolverConnection.java:225)
+12-04 11:29:01.350   522   550 E PackageManager: 	at com.android.server.pm.InstantAppResolverConnection.lambda$optimisticBind$0(InstantAppResolverConnection.java:255)
+12-04 11:29:01.350   522   550 E PackageManager: 	at com.android.server.pm.InstantAppResolverConnection.$r8$lambda$kGQeuNdbvFwGn-CghEuSr5znX00(InstantAppResolverConnection.java:0)
+12-04 11:29:01.350   522   550 E PackageManager: 	at com.android.server.pm.InstantAppResolverConnection$$ExternalSyntheticLambda0.run(R8$$SyntheticClass:0)
+12-04 11:29:01.350   522   550 E PackageManager: 	at android.os.Handler.handleCallback(Handler.java:958)
+12-04 11:29:01.350   522   550 E PackageManager: 	at android.os.Handler.dispatchMessage(Handler.java:99)
+12-04 11:29:01.350   522   550 E PackageManager: 	at android.os.Looper.loopOnce(Looper.java:205)
+12-04 11:29:01.350   522   550 E PackageManager: 	at android.os.Looper.loop(Looper.java:294)
+12-04 11:29:01.350   522   550 E PackageManager: 	at android.os.HandlerThread.run(HandlerThread.java:67)
+12-04 11:29:33.731   522   575 E PackageManager: No required verifiers
+RESUMO
+PASSOU v8: nao instala com o app aberto
+PASSOU v8: instalou sozinho ao sair
+PASSOU v8: nenhuma tela de confirmacao
+PASSOU v9: nao instala com o app aberto
+PASSOU v9: instalou sozinho ao sair
+PASSOU v9: nenhuma tela de confirmacao
