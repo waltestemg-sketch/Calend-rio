@@ -57,7 +57,14 @@ final class Bridge {
             public void run() {
                 try {
                     JSONObject in = new JSONObject(args == null || args.isEmpty() ? "{}" : args);
-                    Object r = dispatch(m, in, id);
+                    boolean longo = m.equals("vault.import") || m.equals("drive.backup") || m.equals("drive.restore");
+                    Object r;
+                    if (longo) Atualizador.OCUPADO.incrementAndGet();
+                    try {
+                        r = dispatch(m, in, id);
+                    } finally {
+                        if (longo) Atualizador.OCUPADO.decrementAndGet();
+                    }
                     if (r != NOREPLY) a.reply(id, true, r == null ? "null" : (r instanceof String ? JSONObject.quote((String) r) : r.toString()));
                 } catch (Throwable e) {
                     fail(id, e);

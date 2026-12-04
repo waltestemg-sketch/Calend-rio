@@ -12,6 +12,7 @@ public class InstallReceiver extends BroadcastReceiver {
     public void onReceive(Context c, Intent i) {
         int st = i.getIntExtra(PackageInstaller.EXTRA_STATUS, -1);
         if (st == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            Atualizador.pediuConfirmacao(c);
             Intent confirm = (Intent) i.getParcelableExtra(Intent.EXTRA_INTENT);
             if (confirm != null) {
                 confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

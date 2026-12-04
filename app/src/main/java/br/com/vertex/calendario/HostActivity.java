@@ -198,6 +198,31 @@ public abstract class HostActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        Atualizador.entrou();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        // seletor de arquivos ou tela de permissão aberta pelo app não contam como "saiu"
+        if (!external) Atualizador.saiu(this);
+        else saiuPorFora = true;
+    }
+
+    private boolean saiuPorFora;
+
+    @Override
+    protected void onRestart() {
+        super.onRestart();
+        if (saiuPorFora) {
+            saiuPorFora = false;
+            Atualizador.saiu(this); // compensa o entrou() que vem em seguida
+        }
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
         if (ready) ev("pause", "{\"ext\":" + external + "}");
@@ -206,21 +231,22 @@ public abstract class HostActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        external = false;
         if (ready) ev("resume", "{}");
     }
 
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        bridge.onResult(req, res, data);
         external = false;
+        bridge.onResult(req, res, data);
     }
 
     @Override
     public void onRequestPermissionsResult(int req, String[] p, int[] r) {
         super.onRequestPermissionsResult(req, p, r);
-        bridge.onPerm(req, r);
         external = false;
+        bridge.onPerm(req, r);
     }
 
     @Override

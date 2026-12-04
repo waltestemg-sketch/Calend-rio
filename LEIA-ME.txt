@@ -80,3 +80,6 @@ REGISTRO (acrescente no fim, mais recente embaixo)
   video e audio novo (index.html/app.js, classes pl-). Icones SVG em <img>
   saiam pretos (currentColor): trocados para #f3f5f5. ZIP de visual novo deve
   manter a cor fixa nesses SVG.
+04/12/2026 Claude (chat de conversa): versionCode 7. Atualizacao baixa com o
+  app aberto e instala quando o usuario sai (permissao
+  UPDATE_PACKAGES_WITHOUT_USER_ACTION).
