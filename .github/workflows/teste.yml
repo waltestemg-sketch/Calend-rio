@@ -1,0 +1,46 @@
+name: Teste emulador
+on:
+  push:
+    branches: [teste-emu]
+permissions:
+  contents: write
+jobs:
+  teste:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.5' }
+      - run: |
+          set -o pipefail
+          mkdir -p srv
+          for v in 7 8 9; do
+            sed -i "s/versionCode [0-9]*/versionCode $v/" app/build.gradle
+            gradle assembleDebug --no-daemon 2>&1 | tee saida.log
+            cp app/build/outputs/apk/debug/app-debug.apk v$v.apk
+          done
+      - run: |
+          pip install websocket-client
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: bash -c "set -o pipefail; python3 teste/rodar.py 2>&1 | tee saida.log"
+      - if: always()
+        run: |
+          tail -n 200 saida.log > /tmp/r.txt || true
+          git config user.name "Calendario Build"
+          git config user.email "waltestemg-sketch@users.noreply.github.com"
+          git checkout --orphan teste-resultado
+          git rm -rf . > /dev/null 2>&1 || true
+          cp /tmp/r.txt LOG.txt; git add -f LOG.txt
+          git commit -qm "resultado do teste [skip ci]"
+          git push -f origin teste-resultado

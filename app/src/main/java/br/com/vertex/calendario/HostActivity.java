@@ -43,6 +43,7 @@ public abstract class HostActivity extends AppCompatActivity {
         super.onCreate(b);
         getWindow().setStatusBarColor(Color.parseColor("#050607"));
         getWindow().setNavigationBarColor(Color.parseColor("#050607"));
+        WebView.setWebContentsDebuggingEnabled(true);
         web = new WebView(this);
         web.setBackgroundColor(Color.parseColor("#050607"));
         setContentView(web);
