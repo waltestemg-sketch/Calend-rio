@@ -76,3 +76,7 @@ REGISTRO (acrescente no fim, mais recente embaixo)
   SHA-256) e ligado por padrao; audios (opus, mp3, m4a...); removidos "Todos os
   arquivos" e o album automatico "Importados"; inicio mostra "sem album" com
   "Mostrar mais".
+04/12/2026 Claude (chat de conversa): versionCode 6. A pedido dele, player de
+  video e audio novo (index.html/app.js, classes pl-). Icones SVG em <img>
+  saiam pretos (currentColor): trocados para #f3f5f5. ZIP de visual novo deve
+  manter a cor fixa nesses SVG.
