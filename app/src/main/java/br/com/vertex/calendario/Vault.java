@@ -123,6 +123,23 @@ final class Vault {
         writeBytes(new File(dir, "vid.txt"), id.getBytes("UTF-8"));
     }
 
+    /** Cifra com a chave do Keystore (não muda ao restaurar outro cofre). */
+    byte[] encPref(byte[] plain) throws Exception {
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.ENCRYPT_MODE, master());
+        byte[] iv = c.getIV(), ct = c.doFinal(plain);
+        byte[] out = new byte[iv.length + ct.length];
+        System.arraycopy(iv, 0, out, 0, iv.length);
+        System.arraycopy(ct, 0, out, iv.length, ct.length);
+        return out;
+    }
+
+    byte[] decPref(byte[] b) throws Exception {
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.DECRYPT_MODE, master(), new GCMParameterSpec(128, b, 0, 12));
+        return c.doFinal(b, 12, b.length - 12);
+    }
+
     /* ---------- blobs pequenos (meta/app/miniaturas) ---------- */
     byte[] encBlob(byte[] plain) throws Exception {
         byte[] iv = new byte[12];

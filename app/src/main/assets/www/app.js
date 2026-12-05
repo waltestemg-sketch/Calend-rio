@@ -867,7 +867,7 @@ function drawAccount() {
   $('acctLast').textContent = 'Último backup: ' + (app.lastBackup ? fmtDate(dkey(new Date(app.lastBackup.t))) : 'nunca');
 }
 async function connectDrive() {
-  try { var r = await N.call('drive.signIn'); drive = { connected: true, email: r.email }; toast('Conta conectada'); drawBackup(); }
+  try { toast('Escolha a conta no navegador e volte ao app'); var r = await N.call('drive.signIn'); drive = { connected: true, email: r.email }; toast('Conta conectada'); drawBackup(); }
   catch (e) { infoBox('Não foi possível conectar', e.message || 'Tente novamente.'); }
 }
 var bk = { running: false, paused: false };

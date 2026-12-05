@@ -18,8 +18,6 @@ import androidx.biometric.BiometricManager;
 import androidx.biometric.BiometricPrompt;
 import androidx.core.content.ContextCompat;
 
-import com.google.android.gms.auth.api.identity.AuthorizationResult;
-import com.google.android.gms.auth.api.identity.Identity;
 import com.google.android.gms.auth.api.signin.GoogleSignIn;
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions;
 import com.google.android.gms.tasks.Tasks;
@@ -260,9 +258,10 @@ final class Bridge {
                 signIn(id);
                 return NOREPLY;
             case "drive.signOut": {
+                final String rt = DriveClient.refresh(a);
                 sp("drive").edit().clear().apply();
-                try {
-                    Tasks.await(GoogleSignIn.getClient(a, new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).build()).signOut());
+                if (rt != null) try {
+                    DriveClient.vx("revoke", new JSONObject().put("rt", rt));
                 } catch (Throwable ignored) {
                 }
                 return JSONObject.NULL;
@@ -363,58 +362,64 @@ final class Bridge {
                 }
             }
             a.reply(id, true, out.toString());
-        } else if (req == REQ_AUTH && id != null) {
-            try {
-                AuthorizationResult r = Identity.getAuthorizationClient(a).getAuthorizationResultFromIntent(data);
-                finishSignIn(id, r);
-            } catch (Throwable t) {
-                String det = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
-                if (t instanceof com.google.android.gms.common.api.ApiException) det = "código " + ((com.google.android.gms.common.api.ApiException) t).getStatusCode() + " · " + det;
-                fail(id, new DriveClient.DriveEx("AUTH", res == android.app.Activity.RESULT_CANCELED ? "Login cancelado (" + det + ")." : "Login do Google falhou (" + det + ")."));
-            }
         }
     }
+
+    /* ----- login do Google Drive pelo Vertex: abre o navegador e espera o resgate ----- */
+    private volatile int signGen = 0;
 
     private void signIn(final int id) {
-        Identity.getAuthorizationClient(a).authorize(DriveClient.request()).addOnSuccessListener(new com.google.android.gms.tasks.OnSuccessListener<AuthorizationResult>() {
-            @Override
-            public void onSuccess(AuthorizationResult r) {
-                if (r.hasResolution()) {
-                    try {
-                        pending.put(REQ_AUTH, id);
-                        a.external = true;
-                        a.startIntentSenderForResult(r.getPendingIntent().getIntentSender(), REQ_AUTH, null, 0, 0, 0);
-                    } catch (Exception e) {
-                        pending.remove(REQ_AUTH);
-                        fail(id, new DriveClient.DriveEx("AUTH", "Não foi possível abrir o login do Google."));
-                    }
-                } else finishSignIn(id, r);
-            }
-        }).addOnFailureListener(new com.google.android.gms.tasks.OnFailureListener() {
-            @Override
-            public void onFailure(Exception e) {
-                String det = e.getMessage() == null ? "erro" : e.getMessage();
-                if (e instanceof com.google.android.gms.common.api.ApiException) det = "código " + ((com.google.android.gms.common.api.ApiException) e).getStatusCode() + " · " + det;
-                fail(id, new DriveClient.DriveEx("AUTH", "Login do Google falhou (" + det + ")."));
-            }
-        });
-    }
-
-    private void finishSignIn(int id, AuthorizationResult r) {
-        String email = "";
+        final String v = Vault.randomHex(32);
+        final String c;
         try {
-            if (r.toGoogleSignInAccount() != null && r.toGoogleSignInAccount().getEmail() != null) email = r.toGoogleSignInAccount().getEmail();
-        } catch (Throwable ignored) {
-        }
-        if (r.getAccessToken() == null) {
-            fail(id, new DriveClient.DriveEx("AUTH", "Conta não autorizada."));
+            c = Vault.hex(java.security.MessageDigest.getInstance("SHA-256").digest(v.getBytes("UTF-8")));
+        } catch (Exception e) {
+            fail(id, new DriveClient.DriveEx("AUTH", "Erro ao preparar o login."));
             return;
         }
-        sp("drive").edit().putBoolean("on", true).putString("email", email).apply();
-        try {
-            a.reply(id, true, new JSONObject().put("email", email).toString());
-        } catch (Exception ignored) {
-        }
+        final int gen = ++signGen;
+        a.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    a.external = true;
+                    Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(DriveClient.VX + "start?c=" + c));
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    a.startActivity(i);
+                } catch (Exception e) {
+                    fail(id, new DriveClient.DriveEx("AUTH", "Nenhum navegador encontrado para o login do Google."));
+                }
+            }
+        });
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                long end = System.currentTimeMillis() + 10 * 60000L;
+                int erros = 0;
+                while (System.currentTimeMillis() < end && gen == signGen) {
+                    try {
+                        Thread.sleep(2500);
+                        JSONObject o = DriveClient.vx("redeem", new JSONObject().put("v", v));
+                        if (o.optBoolean("pending")) continue;
+                        String rt = o.optString("refresh_token", "");
+                        if (rt.isEmpty()) {
+                            fail(id, new DriveClient.DriveEx("AUTH", o.optString("error", "Não foi possível conectar.")));
+                            return;
+                        }
+                        String email = o.optString("email", "");
+                        DriveClient.saveRefresh(a, rt, email);
+                        a.reply(id, true, new JSONObject().put("email", email).toString());
+                        return;
+                    } catch (Throwable t) {
+                        if (++erros > 20) {
+                            fail(id, new DriveClient.DriveEx("NO_NET", "Sem conexão para concluir o login."));
+                            return;
+                        }
+                    }
+                }
+                if (gen == signGen) fail(id, new DriveClient.DriveEx("AUTH", "Login cancelado ou o tempo acabou."));
+            }
+        }).start();
     }
 
     private void bio(final int id) {

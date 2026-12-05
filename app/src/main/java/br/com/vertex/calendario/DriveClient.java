@@ -4,12 +4,6 @@ import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 
-import com.google.android.gms.auth.api.identity.AuthorizationRequest;
-import com.google.android.gms.auth.api.identity.AuthorizationResult;
-import com.google.android.gms.auth.api.identity.Identity;
-import com.google.android.gms.common.Scopes;
-import com.google.android.gms.common.api.Scope;
-import com.google.android.gms.tasks.Tasks;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -31,7 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Backup criptografado na pasta oculta do app no Google Drive (appDataFolder). */
+/** Backup criptografado na pasta "Calendario Backup" do Google Drive (login pelo Vertex, escopo drive.file). */
 final class DriveClient {
     static final String SCOPE_DRIVE = "https://www.googleapis.com/auth/drive.appdata";
     private static final String API = "https://www.googleapis.com/drive/v3/";
@@ -62,23 +56,87 @@ final class DriveClient {
         vault = Vault.get(c);
     }
 
-    /* ---------- autorização ---------- */
-    static AuthorizationRequest request() {
-        return AuthorizationRequest.builder().setRequestedScopes(Arrays.asList(new Scope(SCOPE_DRIVE), new Scope(Scopes.EMAIL))).build();
+    /* ---------- autorização (login pelo Vertex) ---------- */
+    static final String VX = "https://vertex-supremo.vertextecbr.workers.dev/api/vertex/cal/drive/";
+    static final String FOLDER = "Calendario Backup";
+    private String folder;
+
+    /** POST JSON no Vertex. */
+    static JSONObject vx(String path, JSONObject body) throws Exception {
+        HttpURLConnection c;
+        try {
+            c = (HttpURLConnection) new URL(VX + path).openConnection();
+            c.setRequestMethod("POST");
+            c.setConnectTimeout(20000);
+            c.setReadTimeout(30000);
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setRequestProperty("User-Agent", "Calendario");
+            byte[] b = body.toString().getBytes("UTF-8");
+            c.setFixedLengthStreamingMode(b.length);
+            c.getOutputStream().write(b);
+            int code = c.getResponseCode();
+            JSONObject o;
+            try {
+                o = new JSONObject(new String(readBody(c), "UTF-8"));
+            } catch (Exception e) {
+                o = new JSONObject();
+            }
+            o.put("_status", code);
+            return o;
+        } catch (UnknownHostException e) {
+            throw new DriveEx("NO_NET", "Sem internet.");
+        } catch (java.io.IOException e) {
+            throw new DriveEx("NO_NET", "Sem conexão com o servidor de login.");
+        }
+    }
+
+    static void saveRefresh(Context ctx, String rt, String email) throws Exception {
+        ctx.getSharedPreferences("drive", Context.MODE_PRIVATE).edit().putBoolean("on", true).putString("email", email)
+                .putString("rt", Vault.hex(Vault.get(ctx).encPref(rt.getBytes("UTF-8")))).remove("folder").apply();
+    }
+
+    static String refresh(Context ctx) {
+        try {
+            String h = ctx.getSharedPreferences("drive", Context.MODE_PRIVATE).getString("rt", "");
+            if (h.isEmpty()) return null;
+            return new String(Vault.get(ctx).decPref(Vault.unhex(h)), "UTF-8");
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private String token(boolean refresh) throws Exception {
         if (token != null && !refresh) return token;
-        try {
-            AuthorizationResult r = Tasks.await(Identity.getAuthorizationClient(ctx).authorize(request()));
-            if (r.hasResolution() || r.getAccessToken() == null) throw new DriveEx("AUTH", "Conta Google não autorizada.");
-            token = r.getAccessToken();
-            return token;
-        } catch (DriveEx e) {
-            throw e;
-        } catch (Exception e) {
-            throw new DriveEx("AUTH", "Não foi possível autorizar a conta Google.");
+        String rt = refresh(ctx);
+        if (rt == null) throw new DriveEx("AUTH", "Conecte a conta do Google Drive.");
+        JSONObject o = vx("token", new JSONObject().put("rt", rt));
+        if (o.optInt("_status") == 401) {
+            ctx.getSharedPreferences("drive", Context.MODE_PRIVATE).edit().putBoolean("on", false).apply();
+            throw new DriveEx("AUTH", o.optString("error", "Acesso revogado. Conecte de novo."));
         }
+        token = o.optString("access_token", "");
+        if (token.isEmpty()) {
+            token = null;
+            throw new DriveEx("AUTH", o.optString("error", "Não foi possível autorizar a conta Google."));
+        }
+        return token;
+    }
+
+    /** Pasta do backup (criada pelo app; o escopo drive.file só enxerga o que o app criou). */
+    private String folder() throws Exception {
+        if (folder != null) return folder;
+        android.content.SharedPreferences d = ctx.getSharedPreferences("drive", Context.MODE_PRIVATE);
+        String q = "name='" + FOLDER + "' and mimeType='application/vnd.google-apps.folder' and trashed=false";
+        JSONObject o = new JSONObject(new String(json("GET", API + "files?pageSize=10&q=" + java.net.URLEncoder.encode(q, "UTF-8") + "&fields=" + java.net.URLEncoder.encode("files(id,modifiedTime)", "UTF-8") + "&orderBy=modifiedTime%20desc", null, null), "UTF-8"));
+        JSONArray a = o.optJSONArray("files");
+        if (a != null && a.length() > 0) folder = a.getJSONObject(0).getString("id");
+        else {
+            byte[] meta = new JSONObject().put("name", FOLDER).put("mimeType", "application/vnd.google-apps.folder").toString().getBytes("UTF-8");
+            folder = new JSONObject(new String(json("POST", API + "files?fields=id", "application/json; charset=UTF-8", meta), "UTF-8")).getString("id");
+        }
+        d.edit().putString("folder", folder).apply();
+        return folder;
     }
 
     /* ---------- HTTP ---------- */
@@ -148,7 +206,7 @@ final class DriveClient {
         Map<String, Remote> m = new HashMap<>();
         String page = null;
         do {
-            String u = API + "files?spaces=appDataFolder&pageSize=1000&fields=" + java.net.URLEncoder.encode("nextPageToken,files(id,name,size)", "UTF-8") + (page != null ? "&pageToken=" + page : "");
+            String u = API + "files?q=" + java.net.URLEncoder.encode("'" + folder() + "' in parents and trashed=false", "UTF-8") + "&pageSize=1000&fields=" + java.net.URLEncoder.encode("nextPageToken,files(id,name,size)", "UTF-8") + (page != null ? "&pageToken=" + page : "");
             JSONObject o = new JSONObject(new String(json("GET", u, null, null), "UTF-8"));
             JSONArray a = o.optJSONArray("files");
             if (a != null) for (int i = 0; i < a.length(); i++) {
@@ -178,7 +236,7 @@ final class DriveClient {
         }
         String b = "calendario" + Vault.randomHex(6);
         ByteArrayOutputStream o = new ByteArrayOutputStream();
-        String meta = new JSONObject().put("name", name).put("parents", new JSONArray().put("appDataFolder")).toString();
+        String meta = new JSONObject().put("name", name).put("parents", new JSONArray().put(folder())).toString();
         o.write(("--" + b + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + meta + "\r\n--" + b + "\r\nContent-Type: application/octet-stream\r\n\r\n").getBytes("UTF-8"));
         o.write(data);
         o.write(("\r\n--" + b + "--").getBytes("UTF-8"));
@@ -200,7 +258,7 @@ final class DriveClient {
         String loc = null;
         for (int attempt = 0; attempt < 2 && loc == null; attempt++) {
             HttpURLConnection c = open(existing != null ? "PATCH" : "POST", url, attempt > 0);
-            byte[] body = (existing != null ? new JSONObject() : new JSONObject().put("name", name).put("parents", new JSONArray().put("appDataFolder"))).toString().getBytes("UTF-8");
+            byte[] body = (existing != null ? new JSONObject() : new JSONObject().put("name", name).put("parents", new JSONArray().put(folder()))).toString().getBytes("UTF-8");
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
             c.setRequestProperty("X-Upload-Content-Length", String.valueOf(total));
