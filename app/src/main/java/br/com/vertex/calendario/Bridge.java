@@ -17,6 +17,7 @@ import android.provider.Settings;
 import androidx.biometric.BiometricManager;
 import androidx.biometric.BiometricPrompt;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 
 import com.google.android.gms.auth.api.signin.GoogleSignIn;
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions;
@@ -43,6 +44,7 @@ final class Bridge {
 
     Bridge(HostActivity a) {
         this.a = a;
+        deleteTree(new File(a.getCacheDir(), "share"));
     }
 
     private SharedPreferences sp(String n) {
@@ -243,21 +245,45 @@ final class Bridge {
                     }
                 });
             }
-            case "share.start":
-                return ShareQueue.start(a, in.optString("key", ""), in.getJSONArray("files"), in.optBoolean("del"), in.optString("album", ""));
-            case "share.state":
-                return ShareQueue.state(a);
-            case "share.ack":
-                ShareQueue.ack(a, in.getJSONArray("ids"));
-                return JSONObject.NULL;
-            case "share.cancel":
-                ShareQueue.cancel();
-                return JSONObject.NULL;
             case "vault.cancel":
                 if (importer != null) importer.cancel = true;
                 return JSONObject.NULL;
             case "vault.export":
                 return Exportador.salvar(a, in.getString("id").replaceAll("[^0-9a-f]", ""), in.optString("name", "arquivo"));
+            case "vault.share": {
+                JSONArray ids = in.getJSONArray("ids"), names = in.optJSONArray("names");
+                File dir = new File(a.getCacheDir(), "share");
+                deleteTree(dir);
+                if (!dir.mkdirs() && !dir.isDirectory()) throw new Exception("sem espaço para preparar");
+                final ArrayList<Uri> uris = new ArrayList<Uri>();
+                String tipo = null;
+                boolean misto = false;
+                for (int i = 0; i < ids.length(); i++) {
+                    String id = ids.getString(i).replaceAll("[^0-9a-f]", "");
+                    File f = Exportador.copiaTemp(a, id, names != null ? names.optString(i, "arquivo") : "arquivo", dir);
+                    String m = Vault.get(a).mimeOf(id);
+                    if (tipo == null) tipo = m;
+                    else if (!tipo.equals(m)) misto = true;
+                    uris.add(FileProvider.getUriForFile(a, a.getPackageName() + ".fp", f));
+                }
+                if (uris.isEmpty()) throw new Exception("nada para compartilhar");
+                final String mimeFinal = (misto || tipo == null) ? "*/*" : tipo;
+                a.runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        Intent it = new Intent(uris.size() == 1 ? Intent.ACTION_SEND : Intent.ACTION_SEND_MULTIPLE);
+                        it.setType(mimeFinal);
+                        if (uris.size() == 1) it.putExtra(Intent.EXTRA_STREAM, uris.get(0));
+                        else it.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+                        ClipData cd = ClipData.newRawUri("", uris.get(0));
+                        for (int i = 1; i < uris.size(); i++) cd.addItem(new ClipData.Item(uris.get(i)));
+                        it.setClipData(cd);
+                        it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        a.startActivity(Intent.createChooser(it, "Compartilhar"));
+                    }
+                });
+                return new JSONObject().put("count", uris.size());
+            }
             case "vault.delete":
                 v.delete(in.getString("id").replaceAll("[^0-9a-f]", ""));
                 return JSONObject.NULL;
@@ -284,22 +310,31 @@ final class Bridge {
                 return JSONObject.NULL;
             case "drive.backup": {
                 drive = new DriveClient(a);
+                ImportService.on(a);
                 try {
                     return drive.backup(in.optBoolean("wifiOnly", true), in.optBoolean("incPhotos", true), in.optBoolean("incVideos", true), in.optBoolean("replace"), sink());
                 } finally {
+                    ImportService.off(a);
                     drive = null;
                 }
             }
             case "drive.offload": {
                 drive = new DriveClient(a);
+                ImportService.on(a);
                 try {
                     return drive.offload();
                 } finally {
+                    ImportService.off(a);
                     drive = null;
                 }
             }
             case "drive.fetch": {
-                DriveClient.ensureLocal(a, in.getString("id").replaceAll("[^0-9a-f]", ""), sink());
+                ImportService.on(a);
+                try {
+                    DriveClient.ensureLocal(a, in.getString("id").replaceAll("[^0-9a-f]", ""), sink());
+                } finally {
+                    ImportService.off(a);
+                }
                 return new JSONObject().put("ok", true);
             }
             case "vault.have": {
@@ -315,9 +350,11 @@ final class Bridge {
                 return new DriveClient(a).list();
             case "drive.restore": {
                 drive = new DriveClient(a);
+                ImportService.on(a);
                 try {
                     return drive.restore(in.getString("password"), sink());
                 } finally {
+                    ImportService.off(a);
                     drive = null;
                 }
             }

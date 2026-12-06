@@ -68,6 +68,43 @@ final class Exportador {
         return new JSONObject().put("path", base + "/Restaurados").put("name", fim.getName());
     }
 
+    /** Copia descriptografada e temporária de um item (para compartilhar); fica em cache/share. */
+    static File copiaTemp(Context c, String id, String name, File dir) throws Exception {
+        Vault v = Vault.get(c);
+        File origem = v.bin(id);
+        if (!origem.exists()) {
+            try {
+                DriveClient.ensureLocal(c, id, null);
+            } catch (Exception ignored) {
+            }
+        }
+        String mime = v.mimeOf(id);
+        if (!origem.exists() || mime == null) throw new Exception("arquivo não encontrado no cofre");
+        String nome = name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").trim();
+        while (nome.startsWith(".")) nome = nome.substring(1);
+        if (Tipos.mime(nome, null) == null) nome = (nome.isEmpty() ? "arquivo" : nome) + "." + Tipos.extensao(mime);
+        int p = nome.lastIndexOf('.');
+        String corpo = nome.substring(0, p), ext = nome.substring(p);
+        if (corpo.length() > 80) corpo = corpo.substring(0, 80);
+        File fim = new File(dir, corpo + ext);
+        for (int n = 1; fim.exists(); n++) fim = new File(dir, corpo + " (" + n + ")" + ext);
+        long total = v.plainLength(origem);
+        InputStream in = v.openRange(origem, 0, total - 1);
+        try {
+            FileOutputStream out = new FileOutputStream(fim);
+            try {
+                byte[] b = new byte[Vault.CHUNK];
+                int n;
+                while ((n = in.read(b)) > 0) out.write(b, 0, n);
+            } finally {
+                out.close();
+            }
+        } finally {
+            in.close();
+        }
+        return fim;
+    }
+
     private static String hash(File f) throws Exception {
         MessageDigest md = MessageDigest.getInstance("SHA-256");
         InputStream in = new FileInputStream(f);

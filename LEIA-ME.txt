@@ -99,3 +99,6 @@ REGISTRO (acrescente no fim, mais recente embaixo)
   so era salva no fim e o Android matava o app. Agora: a lista e salva a cada
   arquivo (app.js), servico em primeiro plano ImportService (aviso fixo +
   WAKE_LOCK) durante o lote, e a tela de compartilhar aparece nos recentes.
+06/12/2026 Claude (chat de conversa): versionCode 16. Molduras/botoes/cards em CSS (PNGs recortados serrilhavam), PNGs limpos de respingos, logo do Drive em Backup, olhos novos, modo selecao com barra de acoes (compartilhar nativo vault.share, mover, salvar, excluir) tambem em Todos os arquivos, zoom travado.
+06/12/2026 Claude (chat de conversa): versionCode 17. Backup/liberar espaco/restaurar/baixar do Drive agora rodam com ImportService (primeiro plano, contador de uso) = nao morrem em segundo plano. Barra de progresso some quando a galeria bloqueia (nao cobre o PIN). Opcao "Pedir senha ao voltar do segundo plano" tambem em Preferencias da galeria.
+06/12/2026 Claude (chat de conversa): versionCode 18. Visual agora RECORTADO das folhas do Walisson (fundo removido): icones em assets/sheet/ic, botoes/chips/campos/cards em assets/sheet/ui (border-image 9-slice no index.html, bloco v14). Mapa de icones: SKINN em app.js. Chips sem o texto da folha.
