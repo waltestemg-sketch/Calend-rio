@@ -91,3 +91,6 @@ REGISTRO (acrescente no fim, mais recente embaixo)
   (plSeekTo) segue tocando apos o toque. Backup: DriveClient aceita token
   drive.file OU drive.appdata (fallback appDataFolder), mostra o motivo real do
   erro do Google; backup automatico nao engole mais o erro (aparece em Backup).
+06/12/2026 Claude (chat de conversa): versionCode 11. Olhinho (mostrar/ocultar)
+  em todo campo type=password (PIN, senha de backup, modal de PIN): app.js,
+  bloco "olhinho" no fim; campos novos criados depois recebem sozinhos.

@@ -1264,6 +1264,34 @@ async function boot() {
   setTimeout(function () { N.call('update.check', { manual: false }).catch(function () { }); }, 4000);
   refreshDrive();
 }
+/* ---------- olhinho (mostrar/ocultar) em todos os campos de PIN e senha ---------- */
+(function () {
+  var EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="#f3f5f5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
+  var EYE_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="#f3f5f5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s4-7 10-7c2 0 3.8.6 5.3 1.5M22 12s-4 7-10 7c-2 0-3.8-.6-5.3-1.5"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="M3 3l18 18"/></svg>';
+  var st = document.createElement('style');
+  st.textContent = '.eyewrap{position:relative;display:block}.eyewrap>input{padding-right:48px!important}.eyebtn{position:absolute;top:0;bottom:0;right:2px;width:44px;margin:0;padding:0;border:0;background:none;display:grid;place-items:center;-webkit-tap-highlight-color:transparent}.eyebtn svg{width:22px;height:22px;opacity:.85}.eyebtn:active svg{opacity:1}';
+  document.head.appendChild(st);
+  function setShown(inp, btn, on) { inp.type = on ? 'text' : 'password'; btn.innerHTML = on ? EYE_OFF : EYE; btn.setAttribute('aria-label', on ? 'Ocultar' : 'Mostrar'); inp.dataset.shown = on ? '1' : ''; }
+  function addEye(inp) {
+    if (inp.dataset.eye) return; inp.dataset.eye = '1';
+    var cs = getComputedStyle(inp), w = document.createElement('span'); w.className = 'eyewrap';
+    w.style.margin = cs.margin; inp.style.margin = '0'; if (cs.width && /calc|%/.test(inp.style.width || '') === false) inp.style.width = '100%';
+    inp.setAttribute('autocomplete', 'off');
+    var b = document.createElement('button'); b.type = 'button'; b.className = 'eyebtn'; setShown(inp, b, false);
+    var tap = function (e) { e.preventDefault(); e.stopPropagation(); var on = inp.type === 'password'; setShown(inp, b, on); try { inp.focus(); var l = inp.value.length; inp.setSelectionRange(l, l); } catch (x) { } };
+    b.addEventListener('pointerdown', function (e) { e.preventDefault(); });
+    b.addEventListener('click', tap);
+    inp.parentNode.insertBefore(w, inp); w.appendChild(inp); w.appendChild(b);
+  }
+  function scan(root) { var l = (root || document).querySelectorAll ? (root || document).querySelectorAll('input[type=password]') : []; for (var i = 0; i < l.length; i++) addEye(l[i]); }
+  function hideAll() { var l = document.querySelectorAll('input[data-eye]'); for (var i = 0; i < l.length; i++) { var b = l[i].parentNode && l[i].parentNode.querySelector('.eyebtn'); if (b && l[i].type === 'text') setShown(l[i], b, false); } }
+  function go() {
+    scan(document);
+    new MutationObserver(function (ms) { for (var i = 0; i < ms.length; i++) for (var j = 0; j < ms[i].addedNodes.length; j++) { var n = ms[i].addedNodes[j]; if (n.nodeType === 1) { if (n.matches && n.matches('input[type=password]')) addEye(n); else scan(n); } } }).observe(document.body, { childList: true, subtree: true });
+    document.addEventListener('visibilitychange', function () { if (document.hidden) hideAll(); });
+  }
+  if (document.body) go(); else document.addEventListener('DOMContentLoaded', go);
+})();
 window.__app = { get state() { return { app: app, meta: meta, stack: stack, unlocked: unlocked }; } };
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 })();
