@@ -55,7 +55,7 @@ final class Bridge {
             public void run() {
                 try {
                     JSONObject in = new JSONObject(args == null || args.isEmpty() ? "{}" : args);
-                    boolean longo = m.equals("vault.import") || m.equals("vault.export") || m.equals("drive.backup") || m.equals("drive.restore");
+                    boolean longo = m.equals("vault.import") || m.equals("vault.export") || m.equals("drive.backup") || m.equals("drive.restore") || m.equals("drive.offload") || m.equals("drive.fetch");
                     Object r;
                     if (longo) Atualizador.OCUPADO.incrementAndGet();
                     try {
@@ -279,6 +279,27 @@ final class Bridge {
                 } finally {
                     drive = null;
                 }
+            }
+            case "drive.offload": {
+                drive = new DriveClient(a);
+                try {
+                    return drive.offload();
+                } finally {
+                    drive = null;
+                }
+            }
+            case "drive.fetch": {
+                DriveClient.ensureLocal(a, in.getString("id").replaceAll("[^0-9a-f]", ""), sink());
+                return new JSONObject().put("ok", true);
+            }
+            case "vault.have": {
+                JSONArray have = new JSONArray();
+                File[] fs = v.dir.listFiles();
+                if (fs != null) for (File f : fs) {
+                    String n = f.getName();
+                    if (n.endsWith(".bin")) have.put(n.substring(0, n.length() - 4));
+                }
+                return new JSONObject().put("ids", have);
             }
             case "drive.list":
                 return new DriveClient(a).list();

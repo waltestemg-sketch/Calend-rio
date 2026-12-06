@@ -152,6 +152,12 @@ public abstract class HostActivity extends AppCompatActivity {
         }
         File f = v.bin(id);
         String mime = v.mimeOf(id);
+        if (!f.exists() && mime != null) {
+            try {
+                DriveClient.ensureLocal(this, id, null); // saiu do aparelho: baixa do Drive
+            } catch (Exception ignored) {
+            }
+        }
         if (!f.exists() || mime == null) return notFound();
         long len = v.plainLength(f);
         h.put("Accept-Ranges", "bytes");

@@ -17,6 +17,12 @@ final class Exportador {
     static JSONObject salvar(Context c, String id, String name) throws Exception {
         Vault v = Vault.get(c);
         File origem = v.bin(id);
+        if (!origem.exists()) {
+            try {
+                DriveClient.ensureLocal(c, id, null);
+            } catch (Exception ignored) {
+            }
+        }
         String mime = v.mimeOf(id);
         if (!origem.exists() || mime == null) throw new Exception("arquivo não encontrado no cofre");
         String tipo = Tipos.tipo(mime);

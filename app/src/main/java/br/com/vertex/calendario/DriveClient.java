@@ -461,17 +461,30 @@ final class DriveClient {
         if (items == null) items = new JSONArray();
         List<String> ids = new ArrayList<>();
         Set<String> wanted = new HashSet<>();
+        Set<String> allIds = new HashSet<>();
         long totalBytes = 0, photos = 0, videos = 0, included = 0;
         List<String> todo = new ArrayList<>();
         for (int i = 0; i < items.length(); i++) {
             JSONObject o = items.getJSONObject(i);
             boolean vid = "video".equals(o.optString("type"));
             boolean aud = "audio".equals(o.optString("type"));
+            String id = o.getString("id");
+            allIds.add(id);
             if (vid && !incVideos) continue;
             if (!vid && !aud && !incPhotos) continue;
-            String id = o.getString("id");
             File b = vault.bin(id);
-            if (!b.exists()) continue;
+            if (!b.exists()) {
+                // já está no Drive e foi liberado do aparelho: mantém no Drive
+                Remote rb = remote.get(id + ".bin");
+                if (rb != null) {
+                    ids.add(id);
+                    wanted.add(id + ".bin");
+                    wanted.add(id + ".th");
+                    included += rb.size;
+                    if (vid) videos++; else if (!aud) photos++;
+                }
+                continue;
+            }
             ids.add(id);
             wanted.add(id + ".bin");
             if (vault.thumb(id).exists()) wanted.add(id + ".th");
@@ -486,7 +499,10 @@ final class DriveClient {
         // remove do Drive o que não está mais no cofre
         for (Map.Entry<String, Remote> e : remote.entrySet()) {
             String n = e.getKey();
-            if ((n.endsWith(".bin") || n.endsWith(".th")) && !wanted.contains(n)) deleteRemote(e.getValue().id);
+            if (!(n.endsWith(".bin") || n.endsWith(".th")) || wanted.contains(n)) continue;
+            String base = n.substring(0, n.lastIndexOf('.'));
+            // só apaga do Drive o que não existe mais na galeria (nunca por filtro de tipo)
+            if (!allIds.contains(base)) deleteRemote(e.getValue().id);
         }
         long sent = 0;
         int done = 0;
@@ -533,6 +549,109 @@ final class DriveClient {
                 .put("date", System.currentTimeMillis()).put("photos", photos).put("videos", videos).put("items", ids.size()).put("bytes", included).put("albums", albums);
         putSmall("manifest.json", m.toString().getBytes("UTF-8"), remote.get("manifest.json"));
         return new JSONObject().put("files", ids.size()).put("bytes", included);
+    }
+
+    /* ---------- liberar espaço do celular (só depois de conferir que está no Drive) ---------- */
+    JSONObject offload() throws Exception {
+        if (!online()) throw new DriveEx("NO_NET", "Sem internet.");
+        Map<String, Remote> remote = listRemote();
+        Remote man = remote.get("manifest.json");
+        if (man == null || remote.get("meta.enc") == null) throw new DriveEx("NOT_FOUND", "Faça o backup antes de liberar espaço.");
+        File t = new File(ctx.getCacheDir(), "man.tmp");
+        download(man.id, t, null);
+        String rv = "";
+        try {
+            rv = new JSONObject(new String(Vault.readAll(t), "UTF-8")).optString("vid", "");
+        } catch (Exception ignored) {
+        }
+        t.delete();
+        if (!rv.equals(vault.vaultId())) throw new DriveEx("REMOTE_EXISTS", "O backup do Drive é de outra galeria.");
+        String metaJson = vault.readText("meta.enc");
+        JSONArray items = metaJson == null ? new JSONArray() : new JSONObject(metaJson).optJSONArray("items");
+        long freed = 0;
+        int count = 0, kept = 0;
+        if (items != null) for (int i = 0; i < items.length(); i++) {
+            String id = items.getJSONObject(i).getString("id");
+            File b = vault.bin(id);
+            if (!b.exists()) continue;
+            Remote r = remote.get(id + ".bin");
+            if (r == null || r.size != b.length()) {
+                kept++;
+                continue;
+            }
+            // miniatura precisa estar no Drive também (a local fica no aparelho para a grade abrir rápido)
+            long len = b.length();
+            if (b.delete()) {
+                freed += len;
+                count++;
+            }
+        }
+        return new JSONObject().put("freed", freed).put("count", count).put("kept", kept);
+    }
+
+    /* ---------- baixar do Drive sob demanda (ver foto/vídeo/áudio que saiu do aparelho) ---------- */
+    private static final java.util.concurrent.ConcurrentHashMap<String, Object> LOCKS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    static File ensureLocal(Context c, String id, Sink sink) throws Exception {
+        Vault v = Vault.get(c);
+        File b = v.bin(id);
+        if (b.exists()) return b;
+        Object lock = new Object();
+        Object old = LOCKS.putIfAbsent(id, lock);
+        if (old != null) lock = old;
+        synchronized (lock) {
+            if (!b.exists()) new DriveClient(c).fetchOne(id, sink);
+        }
+        return b;
+    }
+
+    private void fetchOne(String id, Sink sink) throws Exception {
+        if (!online()) throw new DriveEx("NO_NET", "Sem internet para baixar do Drive.");
+        String q = "'" + folder() + "' in parents and trashed=false and (name='" + id + ".bin' or name='" + id + ".th')";
+        String u = API + "files?q=" + java.net.URLEncoder.encode(q, "UTF-8") + (appData ? "&spaces=appDataFolder" : "") + "&pageSize=10&fields=" + java.net.URLEncoder.encode("files(id,name,size)", "UTF-8");
+        JSONArray a = new JSONObject(new String(json("GET", u, null, null), "UTF-8")).optJSONArray("files");
+        Remote rb = null, rt = null;
+        if (a != null) for (int i = 0; i < a.length(); i++) {
+            JSONObject f = a.getJSONObject(i);
+            Remote r = new Remote();
+            r.id = f.getString("id");
+            r.size = f.optLong("size", 0);
+            if (f.getString("name").endsWith(".bin")) rb = r; else rt = r;
+        }
+        if (rb == null) throw new DriveEx("NOT_FOUND", "Arquivo não encontrado no Drive.");
+        final Remote total = rb;
+        final Sink sk = sink;
+        File tmp = new File(vault.dir, id + ".tmp");
+        try {
+            download(rb.id, tmp, new Bytes() {
+                long last = 0;
+
+                @Override
+                public void on(long n) {
+                    if (sk != null && (n - last > 256 * 1024 || n == total.size)) {
+                        last = n;
+                        try {
+                            sk.emit("prog", new JSONObject().put("kind", "dl").put("bytes", n).put("totalBytes", total.size));
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            });
+        } catch (Exception e) {
+            tmp.delete();
+            throw e;
+        }
+        if (tmp.length() != rb.size || !tmp.renameTo(vault.bin(id))) {
+            tmp.delete();
+            throw new DriveEx("HTTP", "O download do Drive não confere. Tente de novo.");
+        }
+        File lt = vault.thumb(id);
+        if (rt != null && !lt.exists()) {
+            try {
+                download(rt.id, lt, null);
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     private static void emit(Sink s, String kind, int done, int total, long bytes, long totalBytes, String file) {
