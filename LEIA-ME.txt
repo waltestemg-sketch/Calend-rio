@@ -94,3 +94,8 @@ REGISTRO (acrescente no fim, mais recente embaixo)
 06/12/2026 Claude (chat de conversa): versionCode 11. Olhinho (mostrar/ocultar)
   em todo campo type=password (PIN, senha de backup, modal de PIN): app.js,
   bloco "olhinho" no fim; campos novos criados depois recebem sozinhos.
+06/12/2026 Claude (chat de conversa): versionCode 12. Compartilhar muitos
+  arquivos (ex.: 72 do Google Fotos) sumia se o app fosse minimizado: a lista
+  so era salva no fim e o Android matava o app. Agora: a lista e salva a cada
+  arquivo (app.js), servico em primeiro plano ImportService (aviso fixo +
+  WAKE_LOCK) durante o lote, e a tela de compartilhar aparece nos recentes.

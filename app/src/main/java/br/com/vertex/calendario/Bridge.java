@@ -128,6 +128,9 @@ final class Bridge {
                     }
                 });
                 return JSONObject.NULL;
+            case "app.keep":
+                if (in.optBoolean("on")) ImportService.on(a); else ImportService.off(a);
+                return JSONObject.NULL;
             case "app.finish":
                 a.runOnUiThread(new Runnable() {
                     public void run() {

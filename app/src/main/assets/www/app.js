@@ -769,17 +769,18 @@ async function importList(picks, albumId, quiet) {
   imp = { cancel: false, total: picks.length, done: 0, bytes: 0, totalBytes: picks.reduce(function (s, p) { return s + (p.size || 0); }, 0), cur: 0 };
   if (!quiet) { go('importProgress'); $('btnImDone').style.display = 'none'; $('btnImCancel').style.display = ''; $('imHint').textContent = ''; }
   var added = [], kept = 0, deleted = 0, failed = 0;
+  N.call('app.keep', { on: true }).catch(function () { });
   for (var i = 0; i < picks.length && !imp.cancel; i++) {
     var p = picks[i]; imp.cur = 0;
     if (!quiet) { $('imFile').textContent = p.name; updImp(); }
     try {
       var r = await N.call('vault.import', { uri: p.uri, name: p.name, size: p.size, mime: p.mime, del: !!app.settings.deleteOriginal, idx: i });
       var it = { id: r.id, name: r.name || p.name, type: r.type, mime: r.mime || p.mime, size: r.size, w: r.w || 0, h: r.h || 0, added: Date.now() + i, album: albumId, fav: false, trashed: 0 };
-      meta.items.push(it); added.push(it); imp.done++; imp.bytes += (p.size || r.size); if (r.deleted) deleted++; else kept++;
+      meta.items.push(it); added.push(it); imp.done++; await saveMetaNow(); imp.bytes += (p.size || r.size); if (r.deleted) deleted++; else kept++;
     } catch (e) { if (e.code === 'CANCELED') { imp.cancel = true; } else failed++; }
     if (!quiet) updImp();
   }
-  saveMeta();
+  saveMeta(); N.call('app.keep', { on: false }).catch(function () { });
   var res = { added: added.length, kept: kept, deleted: deleted, failed: failed, canceled: imp.cancel };
   if (quiet) return res;
   $('btnImCancel').style.display = 'none'; $('btnImDone').style.display = '';
