@@ -7,7 +7,7 @@ function $(id) { return document.getElementById(id); }
 function qs(s, r) { return (r || document).querySelector(s); }
 function qa(s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); }
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
-function icon(n) { var m = (typeof SKINN !== 'undefined') && SKINN[n]; return m ? '<img src="assets/sheet/ic/' + m + '.png" class="uiicon dw2" aria-hidden="true">' : '<img src="assets/icons/' + n + '.svg" class="uiicon" aria-hidden="true">'; }
+function icon(n) { return '<img src="assets/icons/' + n + '.svg" class="uiicon" aria-hidden="true">'; }
 function thumbUrl(id) { return BASE + '/thumb/' + id; }
 function mediaUrl(id) { return BASE + '/media/' + id; }
 
@@ -147,7 +147,7 @@ function bindToggle(rowId, tgId, key, onChange) {
 function setChoiceIcons(container, val) {
   qa('.choice, .row[data-v]', container).forEach(function (b) {
     var on = b.getAttribute('data-v') === String(val);
-    var im = qs('img', b); if (im) im.src = 'assets/sheet/ic/' + (on ? 'circulo_check' : 'circulo') + '.png';
+    var im = qs('img', b); if (im) im.src = 'assets/icons/' + (on ? 'check-circle' : 'circle-outline') + '.svg';
     b.classList.toggle('selected', on);
   });
 }
@@ -1372,6 +1372,7 @@ function skinIcons(root) {
   var l = (root || document).querySelectorAll ? (root || document).querySelectorAll('img[src^="assets/icons/"][src$=".svg"]') : [];
   for (var i = 0; i < l.length; i++) {
     var im = l[i], sc = im.closest ? im.closest('.screen') : null;
+    if (!sc || SKIN_SCREENS.indexOf(sc.id) < 0) continue;
     
     var n = im.getAttribute('src').replace('assets/icons/', '').replace('.svg', '');
     if (SKINN[n]) { im.src = SKINP + SKINN[n] + '.png'; im.classList.add('dw2'); }
