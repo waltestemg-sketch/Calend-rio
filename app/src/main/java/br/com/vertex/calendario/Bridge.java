@@ -243,6 +243,16 @@ final class Bridge {
                     }
                 });
             }
+            case "share.start":
+                return ShareQueue.start(a, in.optString("key", ""), in.getJSONArray("files"), in.optBoolean("del"), in.optString("album", ""));
+            case "share.state":
+                return ShareQueue.state(a);
+            case "share.ack":
+                ShareQueue.ack(a, in.getJSONArray("ids"));
+                return JSONObject.NULL;
+            case "share.cancel":
+                ShareQueue.cancel();
+                return JSONObject.NULL;
             case "vault.cancel":
                 if (importer != null) importer.cancel = true;
                 return JSONObject.NULL;

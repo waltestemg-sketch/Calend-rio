@@ -803,39 +803,66 @@ async function startImport() {
   if (!picks || !picks.length) return;
   await importList(picks, stack.indexOf('albumDetail') >= 0 ? curAlbum : '');
 }
+function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+/* registra na galeria o que a fila nativa já guardou (seguro chamar várias vezes) */
+async function applyPend(list) {
+  var n = 0, ids = [], have = {};
+  meta.items.forEach(function (x) { have[x.id] = 1; });
+  (list || []).forEach(function (r) {
+    if (!have[r.id]) { meta.items.push({ id: r.id, name: r.name, type: r.type, mime: r.mime, size: r.size, w: r.w || 0, h: r.h || 0, added: r.added || Date.now(), album: r.album || '', fav: false, trashed: 0 }); have[r.id] = 1; if (localSet) localSet[r.id] = true; n++; }
+    ids.push(r.id);
+  });
+  if (ids.length) { if (n) await saveMetaNow(); await N.call('share.ack', { ids: ids }).catch(function () { }); }
+  return n;
+}
+async function recoverShare() { try { var st = await N.call('share.state'); if (st.pend && st.pend.length) { await applyPend(st.pend); if (typeof redrawGalleryNow === 'function') redrawGalleryNow(); } } catch (e) { } }
 async function importList(picks, albumId, quiet) {
   imp = { cancel: false, total: picks.length, done: 0, bytes: 0, totalBytes: picks.reduce(function (s, p) { return s + (p.size || 0); }, 0), cur: 0 };
-  imFiles = picks.map(function (p) { return { name: p.name, s: 'wait' }; }); imRender();
+  imFiles = picks.map(function (p) { return { name: p.name, s: 'wait' }; }); imSig = ''; imRender();
   if (!quiet) { go('importProgress'); $('btnImDone').style.display = 'none'; $('btnImCancel').style.display = ''; $('imHint').textContent = ''; }
-  var added = [], kept = 0, deleted = 0, failed = 0;
-  N.call('app.keep', { on: true }).catch(function () { });
-  for (var i = 0; i < picks.length && !imp.cancel; i++) {
-    var p = picks[i]; imp.cur = 0; if (imFiles[i]) { imFiles[i].s = 'send'; imRender(); }
-    if (!quiet) { $('imFile').textContent = p.name; updImp(); }
-    try {
-      var r = await N.call('vault.import', { uri: p.uri, name: p.name, size: p.size, mime: p.mime, del: !!app.settings.deleteOriginal, idx: i });
-      var it = { id: r.id, name: r.name || p.name, type: r.type, mime: r.mime || p.mime, size: r.size, w: r.w || 0, h: r.h || 0, added: Date.now() + i, album: albumId, fav: false, trashed: 0 };
-      meta.items.push(it); added.push(it); if (localSet) localSet[r.id] = true; imp.done++; if (imFiles[i]) imFiles[i].s = 'ok'; await saveMetaNow(); imp.bytes += (p.size || r.size); if (r.deleted) deleted++; else kept++;
-    } catch (e) { if (e.code === 'CANCELED') { imp.cancel = true; } else { failed++; if (imFiles[i]) { imFiles[i].s = 'err'; imFiles[i].msg = e.message || 'Erro'; } } }
+  var kept = 0, deleted = 0, failed = 0, okc = 0, base = 0, snap = null;
+  try {
+    snap = await N.call('share.start', { key: picks.map(function (p) { return p.uri; }).join('|'), files: picks.map(function (p) { return { uri: p.uri, name: p.name, size: p.size || 0, mime: p.mime || '' }; }), del: !!app.settings.deleteOriginal, album: albumId || '' });
+    base = snap.base || 0;
+  } catch (e) { snap = null; picks.forEach(function (p, i) { if (imFiles[i]) { imFiles[i].s = 'err'; imFiles[i].msg = e.message || 'Erro'; } }); failed = picks.length; imRender(); }
+  while (snap) {
+    await applyPend(snap.pend);
+    var fin = true; okc = 0; kept = 0; deleted = 0; failed = 0; var done = 0;
+    for (var i = 0; i < picks.length; i++) {
+      var it = snap.items[base + i], f = imFiles[i]; if (!it || !f) { fin = false; continue; }
+      f.s = it.st === 'ok' ? 'ok' : (it.st === 'err' || it.st === 'canceled') ? 'err' : it.st === 'run' ? 'send' : 'wait';
+      if (it.st === 'err' || it.st === 'canceled') f.msg = it.msg || (it.st === 'canceled' ? 'Cancelado' : 'Erro'); else f.msg = '';
+      if (it.st === 'wait' || it.st === 'run') fin = false;
+      if (it.st === 'ok') { okc++; done += picks[i].size || it.size || 0; if (it.del) deleted++; else kept++; } else if (it.st === 'err' || it.st === 'canceled') failed++;
+    }
+    imp.done = okc; imp.bytes = done; imp.cur = (snap.curIdx >= base && snap.curIdx < base + picks.length) ? (snap.curBytes || 0) : 0;
     imRender();
-    if (!quiet) updImp();
+    if (!quiet) { var cf = snap.curIdx >= base && snap.curIdx < base + picks.length ? imFiles[snap.curIdx - base] : null; if (cf) $('imFile').textContent = cf.name; updImp(); }
+    if (mode === 'share') shareDraw(snap, base, picks.length, okc + failed);
+    if (fin || snap.finished) break;
+    await sleep(450);
+    try { snap = await N.call('share.state'); } catch (e) { await sleep(1000); try { snap = await N.call('share.state'); } catch (e2) { break; } }
   }
-  saveMeta(); N.call('app.keep', { on: false }).catch(function () { });
-  if (added.length) setTimeout(maybeAutoBackup, 1200);
-  var res = { added: added.length, kept: kept, deleted: deleted, failed: failed, canceled: imp.cancel };
+  if (snap && snap.finished) await applyPend((await N.call('share.state').catch(function () { return { pend: [] }; })).pend);
+  await saveMetaNow();
+  if (okc) setTimeout(maybeAutoBackup, 1200);
+  imp.cancel = imp.cancel || (snap && snap.canceled);
+  var res = { added: okc, kept: kept, deleted: deleted, failed: failed, canceled: !!imp.cancel };
   if (quiet) return res;
   $('btnImCancel').style.display = 'none'; $('btnImDone').style.display = '';
-  $('imHint').textContent = 'Importação concluída: ' + added.length + ' arquivo(s) adicionado(s).' + (failed ? ' ' + failed + ' falharam.' : '') + (app.settings.deleteOriginal ? (deleted ? ' ' + deleted + ' original(is) removido(s) do telefone.' : ' Os originais foram mantidos.') : '');
+  $('imHint').textContent = 'Importação concluída: ' + okc + ' arquivo(s) guardado(s).' + (failed ? ' ' + failed + ' não entraram.' : '') + (app.settings.deleteOriginal ? (deleted ? ' ' + deleted + ' original(is) removido(s) do telefone.' : ' Os originais foram mantidos.') : '');
   $('imBar').style.width = '100%';
   toast('Arquivos adicionados');
   return res;
 }
 var imFiles = [];
+var imSig = '';
 function imRender() {
-  var el = $('imList'); if (!el) return;
-  var C = { wait: '41', send: '40', ok: '41', err: '39' }, DOT = { wait: '38', send: '40', ok: '41', err: '39' };
-  el.innerHTML = imFiles.map(function (f) { return '<div class="imrow ' + f.s + '"><img src="assets/dawn/comp/componente_' + DOT[f.s] + '.png" alt=""><span>' + esc(f.name) + '</span><small>' + (f.s === 'ok' ? 'Enviado' : f.s === 'err' ? esc(f.msg || 'Erro') : f.s === 'send' ? 'Enviando…' : 'Aguardando') + '</small></div>'; }).join('');
-  var cur = el.querySelector('.send'); if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
+  var els = [$('imList'), $('shareList')].filter(Boolean); if (!els.length) return;
+  var sig = imFiles.map(function (f) { return f.s + (f.msg || ''); }).join('|'); if (sig === imSig) return; imSig = sig;
+  var DOT = { wait: '38', send: '40', ok: '41', err: '39' };
+  var html = imFiles.map(function (f) { return '<div class="imrow ' + f.s + '"><img src="assets/dawn/comp/componente_' + DOT[f.s] + '.png" alt=""><span>' + esc(f.name) + '</span><small>' + (f.s === 'ok' ? 'Guardado' : f.s === 'err' ? esc(f.msg || 'Erro') : f.s === 'send' ? 'Guardando…' : 'Aguardando') + '</small></div>'; }).join('');
+  els.forEach(function (el) { el.innerHTML = html; var cur = el.querySelector('.send'); if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' }); });
 }
 function updImp() {
   var b = imp.bytes + imp.cur;
@@ -851,13 +878,16 @@ evHandlers.prog = function (p) {
 };
 
 /* ---------- modo "receber do Compartilhar" ---------- */
+function shareProg() { }
 var shareState = { names: [] };
-function shareProg(p) {
-  var set = function (id, cls) { var e = $(id); if (e) e.className = cls || ''; };
-  if (p.phase === 'copy') { set('stepCopy', 'step-active'); set('stepVerify', ''); set('stepDelete', ''); }
-  else if (p.phase === 'verify') { set('stepCopy', 'step-done'); set('stepVerify', 'step-active'); set('stepDelete', ''); }
-  else if (p.phase === 'delete') { set('stepCopy', 'step-done'); set('stepVerify', 'step-done'); set('stepDelete', 'step-active'); }
-  if (p.total) $('shareReceiveProgress').style.width = Math.min(100, Math.round(((shareState.doneBytes || 0) + (p.bytes || 0)) * 100 / p.total)) + '%';
+var PH = { copy: 'stepCopy', verify: 'stepVerify', 'delete': 'stepDelete' };
+function shareDraw(snap, base, n, fin) {
+  var ids = ['stepCopy', 'stepVerify', 'stepDelete'], ph = snap.curPhase || 'copy', on = PH[ph] || 'stepCopy', seen = false;
+  ids.forEach(function (id) { var e = $(id); if (!e) return; if (id === on) { e.className = 'step-active'; seen = true; } else e.className = seen ? '' : 'step-done'; });
+  $('shareReceiveTitle').textContent = 'Guardando ' + Math.min(n, fin + 1) + ' de ' + n + (n === 1 ? ' arquivo' : ' arquivos');
+  var b = imp.bytes + imp.cur, t = imp.totalBytes;
+  $('shareReceiveProgress').style.width = (t ? Math.min(100, Math.round(b * 100 / t)) : Math.round(fin * 100 / n)) + '%';
+  var c = $('shareReceiveCount'); if (c) c.textContent = fin + ' de ' + n + ' · ' + fmtBytes(b) + (t ? ' de ' + fmtBytes(t) : '');
 }
 async function shareMode() {
   document.body.classList.add('sharemode');
@@ -867,22 +897,20 @@ async function shareMode() {
   var info; try { info = await N.call('share.info'); } catch (e) { info = { files: [] }; }
   var files = info.files || [];
   if (!files.length || !app.settings.phoneGallery) { $('shareReceiveCard').style.display = 'none'; $('shareReceiveError').style.display = 'block'; qs('#shareReceiveError h2').textContent = 'Não foi possível receber os arquivos.'; addShareBack($('shareReceiveError')); return; }
-  $('shareReceiveTitle').textContent = 'Salvando ' + files.length + (files.length === 1 ? ' arquivo...' : ' arquivos...');
-  var card = $('shareReceiveCard'); qa('.receive-file', card).forEach(function (x) { x.remove(); });
-  var steps = qs('.receive-steps', card);
-  files.forEach(function (f, i) { steps.insertAdjacentHTML('beforebegin', '<div class="receive-file" id="receiveFile0' + (i + 1) + '">' + esc(f.name) + ' <span>' + fmtBytes(f.size || 0) + '</span></div>'); });
+  $('shareReceiveTitle').textContent = 'Guardando ' + files.length + (files.length === 1 ? ' arquivo' : ' arquivos');
+  qa('.receive-file', $('shareReceiveCard')).forEach(function (x) { x.remove(); });
   $('shareReceiveProgress').style.width = '0%';
-  var total = files.reduce(function (s, f) { return s + (f.size || 0); }, 0); shareState.doneBytes = 0; shareState.total = total;
-  evHandlers.prog = function (p) { if (p.kind === 'imp') { p.total = total; shareProg(p); } };
   if (app.settings.deleteOriginal) await ensureAccess('Permitir apagar o original', 'Para remover o arquivo do telefone depois de guardar, libere o acesso a todos os arquivos.', 'Manter original');
   var res = await importList(files, '', true);
-  await saveMetaNow(); await saveAppNow();
-  $('shareReceiveCard').style.display = 'none';
+  await saveAppNow();
+  var st = qs('.receive-steps', $('shareReceiveCard')); if (st) st.style.display = 'none';
+  $('shareReceiveTitle').textContent = res.failed || res.canceled ? 'Terminou com pendências' : 'Concluído';
   if (res.added === files.length && res.failed === 0) {
+    $('shareReceiveCard').style.display = 'none';
     var d = $('shareReceiveDone'); qs('h2', d).textContent = app.settings.deleteOriginal ? (res.deleted === res.added ? 'Concluído. Original removido do telefone' : 'Concluído. Não foi possível remover o original do telefone') : 'Concluído. Original mantido no telefone';
     d.style.display = 'block'; addShareBack(d);
   } else {
-    var er = $('shareReceiveError'); qs('h2', er).textContent = 'Não foi possível verificar a cópia. O original foi mantido.'; er.style.display = 'block'; addShareBack(er);
+    var er = $('shareReceiveError'); qs('h2', er).textContent = res.added + ' de ' + files.length + ' guardados. Os que falharam estão marcados na lista e os originais foram mantidos.'; er.style.display = 'block'; addShareBack(er);
   }
 }
 /* sem "acesso a todos os arquivos" o Android não deixa apagar nem gravar */
@@ -1180,7 +1208,7 @@ function wire() {
   on('gallerySearchInput', 'input', runGallerySearch);
   on('filePicker', 'click', function (e) { e.preventDefault(); startImport(); });
   on('btnImportDone', 'click', function () { stack = ['calendar', 'gallery']; showScreen('gallery'); enter('gallery', {}); });
-  on('btnImCancel', 'click', function () { confirmBox('Cancelar importação?', 'Os arquivos já importados permanecem na galeria.', 'Cancelar importação', function () { imp.cancel = true; N.call('vault.cancel').catch(function () { }); }); });
+  on('btnImCancel', 'click', function () { confirmBox('Cancelar importação?', 'Os arquivos já importados permanecem na galeria.', 'Cancelar importação', function () { imp.cancel = true; N.call('share.cancel').catch(function () { }); }); });
   on('btnImDone', 'click', function () { stack = ['calendar', 'gallery']; if (curAlbum && topScreen() !== 'gallery') { } showScreen('gallery'); enter('gallery', {}); });
   on('btnMore', 'click', function () { homeLimit += PAGE * 2; drawGallery(); });
   on('btnLooseSelect', 'click', function () { go('selectItems'); });
@@ -1307,6 +1335,7 @@ async function boot() {
   try { await loadAll(); } catch (e) { }
   document.documentElement.style.setProperty('--blue', app.settings.eventColor);
   if (mode === 'share') { await shareMode(); return; }
+  recoverShare();
   wire();
   var c = $('cfgMonth'); if (c) fillAccess();
   drawCalendar(); drawYear();
