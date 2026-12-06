@@ -259,11 +259,11 @@ final class Bridge {
                 String tipo = null;
                 boolean misto = false;
                 for (int i = 0; i < ids.length(); i++) {
-                    String id = ids.getString(i).replaceAll("[^0-9a-f]", "");
-                    File f = Exportador.copiaTemp(a, id, names != null ? names.optString(i, "arquivo") : "arquivo", dir);
-                    String m = Vault.get(a).mimeOf(id);
-                    if (tipo == null) tipo = m;
-                    else if (!tipo.equals(m)) misto = true;
+                    String vid = ids.getString(i).replaceAll("[^0-9a-f]", "");
+                    File f = Exportador.copiaTemp(a, vid, names != null ? names.optString(i, "arquivo") : "arquivo", dir);
+                    String mt = Vault.get(a).mimeOf(vid);
+                    if (tipo == null) tipo = mt;
+                    else if (!tipo.equals(mt)) misto = true;
                     uris.add(FileProvider.getUriForFile(a, a.getPackageName() + ".fp", f));
                 }
                 if (uris.isEmpty()) throw new Exception("nada para compartilhar");
