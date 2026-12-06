@@ -7,7 +7,7 @@ function $(id) { return document.getElementById(id); }
 function qs(s, r) { return (r || document).querySelector(s); }
 function qa(s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); }
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
-function icon(n) { return '<img src="assets/icons/' + n + '.svg" class="uiicon" aria-hidden="true">'; }
+function icon(n) { var m = (typeof SKINN !== 'undefined') && SKINN[n]; return m ? '<img src="assets/sheet/ic/' + m + '.png" class="uiicon dw2" aria-hidden="true">' : '<img src="assets/icons/' + n + '.svg" class="uiicon" aria-hidden="true">'; }
 function thumbUrl(id) { return BASE + '/thumb/' + id; }
 function mediaUrl(id) { return BASE + '/media/' + id; }
 
@@ -147,7 +147,7 @@ function bindToggle(rowId, tgId, key, onChange) {
 function setChoiceIcons(container, val) {
   qa('.choice, .row[data-v]', container).forEach(function (b) {
     var on = b.getAttribute('data-v') === String(val);
-    var im = qs('img', b); if (im) im.src = 'assets/icons/' + (on ? 'check-circle' : 'circle-outline') + '.svg';
+    var im = qs('img', b); if (im) im.src = 'assets/sheet/ic/' + (on ? 'circulo_check' : 'circulo') + '.png';
     b.classList.toggle('selected', on);
   });
 }
@@ -223,7 +223,7 @@ var ENTER = {
   favorites: function () { drawFavs(); },
   trash: function () { drawTrash(); },
   albumDetail: function () { drawAlbum(); },
-  selectItems: function (o) { selectMode = true; if (!o.back) selected = {}; drawSelect(); },
+  selectItems: function (o) { selectMode = true; if (!o.back) { selected = window.__pendSel || {}; window.__pendSel = null; } drawSelect(); },
   gallerySearch: function () { runGallerySearch(); },
   mediaDetails: function () { drawMediaDetails(); },
   backup: function () { drawBackup(); },
@@ -1366,13 +1366,13 @@ async function boot() {
 
 /* ---------- V9: icones do pacote DawnloadVdo + progresso e armazenamento em tempo real ---------- */
 var SKINP = 'assets/sheet/ic/';
-var SKINN = { 'chevron-left': 'b_voltar', back: 'b_voltar', 'arrow-left': 'seta_esq', 'chevron-right': 'seta_dir', search: 'buscar', more: 'mais_opcoes', 'check-circle': 'sel_todos', trash: 'lixeira', share: 'b_share', grid: 'grade', list: 'lista', menu: 'lista', play: 'play', pause: 'pause', image: 'imagem', gallery: 'imagem', home: 'inicio', globe: 'globo', download: 'baixar', folder: 'pasta', settings: 'configuracoes', star: 'estrela', info: 'informacao', x: 'fechar', cloud: 'nuvem', clock: 'relogio', refresh: 'atualizar', 'hard-drive': 'disco', video: 'video', bell: 'sino', wifi: 'wifi', shield: 'escudo', 'shield-check': 'escudo_check', lock: 'cadeado_fechado', upload: 'enviar_nuvem', plus: 'adicionar', circle: 'circulo', 'circle-outline': 'circulo', check: 'check', filter: 'ordenar', sort: 'ordenar', edit: 'editar', exit: 'sair', calendar: 'calendario', user: 'usuario', eye: 'olho_aberto', 'rewind-10': 'voltar10', 'forward-10': 'avancar10', fullscreen: 'tela_cheia' };
+var SKINN = { 'chevron-left': 'b_voltar', back: 'b_voltar', 'arrow-left': 'seta_esq', 'chevron-right': 'seta_dir', search: 'buscar', more: 'mais_opcoes', 'check-circle': 'circulo_check', trash: 'lixeira', share: 'b_share', grid: 'grade', list: 'lista', menu: 'lista', play: 'play', pause: 'pause', image: 'imagem', gallery: 'imagem', home: 'inicio', globe: 'globo', download: 'baixar', folder: 'pasta', settings: 'configuracoes', star: 'estrela', info: 'informacao', x: 'fechar', cloud: 'nuvem', clock: 'relogio', refresh: 'atualizar', 'hard-drive': 'disco', video: 'video', bell: 'sino', wifi: 'wifi', shield: 'escudo', 'shield-check': 'escudo_check', lock: 'cadeado_fechado', upload: 'enviar_nuvem', plus: 'adicionar', circle: 'circulo', 'circle-outline': 'circulo', check: 'check', filter: 'ordenar', sort: 'ordenar', edit: 'editar', exit: 'sair', calendar: 'calendario', user: 'usuario', eye: 'olho_aberto', 'rewind-10': 'voltar10', 'forward-10': 'avancar10', fullscreen: 'tela_cheia' };
 var SKIN_SCREENS = ['gallery', 'allMedia', 'favorites', 'albumDetail', 'selectItems', 'trash', 'gallerySearch', 'galleryMenu', 'gallerySettings', 'backup', 'import', 'storageSettings', 'photoViewer', 'videoPlayer', 'mediaDetails', 'backupProgress', 'backupDone', 'backupError', 'restoreProgress', 'restoreDone', 'exitConfirm'];
 function skinIcons(root) {
   var l = (root || document).querySelectorAll ? (root || document).querySelectorAll('img[src^="assets/icons/"][src$=".svg"]') : [];
   for (var i = 0; i < l.length; i++) {
     var im = l[i], sc = im.closest ? im.closest('.screen') : null;
-    if (!sc || SKIN_SCREENS.indexOf(sc.id) < 0) continue;
+    
     var n = im.getAttribute('src').replace('assets/icons/', '').replace('.svg', '');
     if (SKINN[n]) { im.src = SKINP + SKINN[n] + '.png'; im.classList.add('dw2'); }
   }
@@ -1425,6 +1425,22 @@ async function drawMeter() {
     setInterval(drawMeter, 1500);
   }
   if (document.body) start(); else document.addEventListener('DOMContentLoaded', start);
+})();
+/* v14: segurar o dedo numa mídia ja inicia a selecao */
+(function () {
+  var tm = 0, sx = 0, sy = 0, blockT = 0;
+  var GR = { recent: 1, allGrid: 1, favGrid: 1, albumGrid: 1 };
+  function cancel() { clearTimeout(tm); tm = 0; }
+  document.addEventListener('touchstart', function (e) {
+    var t = e.target && e.target.closest ? e.target.closest('.media[data-id]') : null; cancel();
+    if (!t || !t.closest('#recent,#allGrid,#favGrid,#albumGrid') || !e.touches || e.touches.length !== 1) return;
+    sx = e.touches[0].clientX; sy = e.touches[0].clientY; var id = t.getAttribute('data-id');
+    tm = setTimeout(function () { tm = 0; blockT = Date.now(); try { navigator.vibrate && navigator.vibrate(15); } catch (x) { } window.__pendSel = {}; window.__pendSel[id] = true; go('selectItems'); }, 450);
+  }, { passive: true });
+  document.addEventListener('touchmove', function (e) { if (tm && e.touches[0] && (Math.abs(e.touches[0].clientX - sx) > 10 || Math.abs(e.touches[0].clientY - sy) > 10)) cancel(); }, { passive: true });
+  ['touchend', 'touchcancel'].forEach(function (n) { document.addEventListener(n, cancel, { passive: true }); });
+  document.addEventListener('click', function (e) { if (Date.now() - blockT < 800) { e.stopPropagation(); e.preventDefault(); } }, true);
+  document.addEventListener('contextmenu', function (e) { if (e.target && e.target.closest && e.target.closest('.media')) e.preventDefault(); });
 })();
 window.__app = { get state() { return { app: app, meta: meta, stack: stack, unlocked: unlocked }; } };
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();

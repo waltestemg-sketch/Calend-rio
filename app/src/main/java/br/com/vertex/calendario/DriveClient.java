@@ -491,10 +491,10 @@ final class DriveClient {
             included += b.length();
             if (vid) videos++; else if (!aud) photos++;
             Remote r = remote.get(id + ".bin");
-            if (r == null || r.size != b.length()) {
+            if (r == null || (r.size != b.length() && !bkDone(id, b.length()))) {
                 todo.add(id);
                 totalBytes += b.length();
-            }
+            } else bkMark(id, b.length());
         }
         // remove do Drive o que não está mais no cofre
         for (Map.Entry<String, Remote> e : remote.entrySet()) {
@@ -524,6 +524,7 @@ final class DriveClient {
                     }
                 }
             });
+            bkMark(id, b.length());
             File th = vault.thumb(id);
             if (th.exists() && (remote.get(id + ".th") == null || remote.get(id + ".th").size != th.length()))
                 putSmall(id + ".th", Vault.readAll(th), remote.get(id + ".th"));
@@ -551,6 +552,22 @@ final class DriveClient {
         return new JSONObject().put("files", ids.size()).put("bytes", included);
     }
 
+    /* registro local do que já foi enviado (evita reenviar tudo depois de liberar espaço) */
+    private boolean bkDone(String id, long len) {
+        try {
+            return ctx.getSharedPreferences("bkdone", Context.MODE_PRIVATE).getLong(id, -1) == len;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    private void bkMark(String id, long len) {
+        try {
+            ctx.getSharedPreferences("bkdone", Context.MODE_PRIVATE).edit().putLong(id, len).apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
     /* ---------- liberar espaço do celular (só depois de conferir que está no Drive) ---------- */
     JSONObject offload() throws Exception {
         if (!online()) throw new DriveEx("NO_NET", "Sem internet.");
@@ -575,7 +592,7 @@ final class DriveClient {
             File b = vault.bin(id);
             if (!b.exists()) continue;
             Remote r = remote.get(id + ".bin");
-            if (r == null || r.size != b.length()) {
+            if (r == null || (r.size != b.length() && !bkDone(id, b.length()))) {
                 kept++;
                 continue;
             }

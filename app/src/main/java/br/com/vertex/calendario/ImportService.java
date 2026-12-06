@@ -17,6 +17,23 @@ public class ImportService extends Service {
     private PowerManager.WakeLock wl;
 
     private static int uso = 0;
+    private final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+    private int idle = 0;
+    private final Runnable dog = new Runnable() {
+        @Override
+        public void run() {
+            if (Atualizador.OCUPADO.get() <= 0) {
+                if (++idle >= 4) {
+                    synchronized (ImportService.class) {
+                        uso = 0;
+                    }
+                    stopSelf();
+                    return;
+                }
+            } else idle = 0;
+            h.postDelayed(this, 15000);
+        }
+    };
 
     static synchronized void on(Context c) {
         uso++;
@@ -55,11 +72,19 @@ public class ImportService extends Service {
             }
         } catch (Throwable ignored) {
         }
+        idle = 0;
+        h.removeCallbacks(dog);
+        h.postDelayed(dog, 15000);
         return START_NOT_STICKY;
     }
 
     @Override
     public void onDestroy() {
+        h.removeCallbacks(dog);
+        try {
+            stopForeground(true);
+        } catch (Throwable ignored) {
+        }
         try {
             if (wl != null && wl.isHeld()) wl.release();
         } catch (Throwable ignored) {
