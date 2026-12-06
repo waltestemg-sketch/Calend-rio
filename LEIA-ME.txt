@@ -86,3 +86,8 @@ REGISTRO (acrescente no fim, mais recente embaixo)
 04/12/2026 Claude (chat de conversa): versionCode 8. "Salvar no celular" (menu
   da midia e em Selecionar) para Pictures|Movies|Music/Restaurados, com
   conferencia SHA-256 e opcao de tirar do cofre (Exportador.java).
+06/12/2026 Claude (chat de conversa): versionCode 10. Player: leitura adiantada
+  do cofre em outra thread (Vault.openRange) = menos travadas; barra de posicao
+  (plSeekTo) segue tocando apos o toque. Backup: DriveClient aceita token
+  drive.file OU drive.appdata (fallback appDataFolder), mostra o motivo real do
+  erro do Google; backup automatico nao engole mais o erro (aparece em Backup).

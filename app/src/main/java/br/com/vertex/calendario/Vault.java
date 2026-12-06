@@ -299,7 +299,7 @@ final class Vault {
         return hex(md.digest());
     }
 
-    /** Fluxo decifrado dos bytes [start..end] (inclusive). */
+    /** Fluxo decifrado dos bytes [start..end] (inclusive), com leitura adiantada em outra thread. */
     InputStream openRange(final File f, final long start, final long end) throws IOException {
         final RandomAccessFile r = new RandomAccessFile(f, "r");
         byte[] h = new byte[HEADER];
@@ -308,26 +308,77 @@ final class Vault {
         System.arraycopy(h, 4, base, 0, 8);
         final long plen = ByteBuffer.wrap(h, 12, 8).getLong();
         final long last = Math.min(end, plen - 1);
+        final int lastIdx = last < 0 ? -1 : (int) (last / CHUNK);
+        final java.nio.channels.FileChannel ch = r.getChannel();
         return new InputStream() {
             long pos = start;
             byte[] cur = null;
             int curIdx = -1;
+            Thread prod;
+            java.util.concurrent.ArrayBlockingQueue<Object[]> q;
+            volatile boolean closed;
+
+            private void startProd(final int from) {
+                stopProd();
+                final java.util.concurrent.ArrayBlockingQueue<Object[]> queue = new java.util.concurrent.ArrayBlockingQueue<>(10);
+                q = queue;
+                prod = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            for (int idx = from; idx <= lastIdx && !closed; idx++) {
+                                long plainStart = (long) idx * CHUNK;
+                                int plainLen = (int) Math.min(CHUNK, plen - plainStart);
+                                ByteBuffer bb = ByteBuffer.allocate(plainLen + TAG);
+                                long off = HEADER + (long) idx * (CHUNK + TAG);
+                                while (bb.hasRemaining()) {
+                                    int n = ch.read(bb, off + bb.position());
+                                    if (n < 0) throw new IOException("fim inesperado");
+                                }
+                                byte[] pt = chunkCipher(Cipher.DECRYPT_MODE, base, idx).doFinal(bb.array());
+                                queue.put(new Object[]{idx, pt});
+                            }
+                        } catch (InterruptedException e) {
+                            // fechado ou reposicionado
+                        } catch (Throwable e) {
+                            try {
+                                queue.put(new Object[]{-1, new IOException("bloco inválido")});
+                            } catch (InterruptedException ignored) {
+                            }
+                        }
+                    }
+                }, "vault-readahead");
+                prod.setDaemon(true);
+                prod.start();
+            }
+
+            private void stopProd() {
+                if (prod != null) prod.interrupt();
+                prod = null;
+                q = null;
+            }
 
             private void load() throws IOException {
                 int idx = (int) (pos / CHUNK);
                 if (idx == curIdx) return;
-                long off = HEADER + (long) idx * (CHUNK + TAG);
-                long plainStart = (long) idx * CHUNK;
-                int plainLen = (int) Math.min(CHUNK, plen - plainStart);
-                byte[] ct = new byte[plainLen + TAG];
-                r.seek(off);
-                r.readFully(ct);
+                if (prod == null) startProd(idx);
                 try {
-                    cur = chunkCipher(Cipher.DECRYPT_MODE, base, idx).doFinal(ct);
-                } catch (Exception e) {
-                    throw new IOException("bloco inválido");
+                    while (true) {
+                        Object[] it = q.take();
+                        if (it[1] instanceof IOException) throw (IOException) it[1];
+                        int got = (Integer) it[0];
+                        if (got < idx) continue; // avançou (skip): descarta
+                        if (got > idx) { // voltou: reinicia a partir do bloco certo
+                            startProd(idx);
+                            continue;
+                        }
+                        cur = (byte[]) it[1];
+                        curIdx = idx;
+                        return;
+                    }
+                } catch (InterruptedException e) {
+                    throw new IOException("interrompido");
                 }
-                curIdx = idx;
             }
 
             @Override
@@ -339,6 +390,8 @@ final class Vault {
 
             @Override
             public int read(byte[] b, int o, int len) throws IOException {
+                if (closed) throw new IOException("fechado");
+                if (len == 0) return 0;
                 if (pos > last) return -1;
                 load();
                 int inChunk = (int) (pos - (long) curIdx * CHUNK);
@@ -362,6 +415,8 @@ final class Vault {
 
             @Override
             public void close() throws IOException {
+                closed = true;
+                stopProd();
                 r.close();
             }
         };

@@ -696,7 +696,7 @@ function drawPhoto() {
   zoom = 1; tx = 0; ty = 0;
 }
 ENTER.photoViewer = function () { drawPhoto(); };
-var vid = null, plSpeed = 1, plLoop = false, plDrag = false, plHide = 0;
+var vid = null, plSpeed = 1, plLoop = false, plDrag = false, plHide = 0, plSeeking = false, plWas = false, plSeekTimer = 0;
 var PL_PLAY = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.2v13.6a1 1 0 0 0 1.5.9l11-6.8a1 1 0 0 0 0-1.8l-11-6.8A1 1 0 0 0 8 5.2z"/></svg>';
 var PL_PAUSE = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4.4" height="14" rx="1.3"/><rect x="13.6" y="5" width="4.4" height="14" rx="1.3"/></svg>';
 var PL_NOTE = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M20 3.2 9 5.4v10.1a3.6 3.6 0 1 0 1.8 3.1V9.4l7.4-1.5v5.6a3.6 3.6 0 1 0 1.8 3.1z"/></svg>';
@@ -709,6 +709,17 @@ function plPaint(t) {
   sk.style.setProperty('--p', (p * 100) + '%'); $('vidCur').textContent = fmtTime(t); $('vidDur').textContent = fmtTime(d);
 }
 function plPlayIcon() { var on = !!(vid && !vid.paused); $('vidPlay').innerHTML = on ? PL_PAUSE : PL_PLAY; var w = qs('.pl-audio'); if (w) w.classList.toggle('playing', on); }
+function plSeekTo(t) {
+  if (!vid) return; var el = vid, d = isFinite(el.duration) ? el.duration : 0;
+  t = Math.max(0, d ? Math.min(t, Math.max(0, d - 0.05)) : t);
+  var was = plWas || !el.paused; plWas = false; plSeeking = true; plDrag = false;
+  try { el.currentTime = t; } catch (e) { }
+  plPaint(t); clearTimeout(plSeekTimer);
+  var done = function () { if (vid !== el) return; plSeeking = false; plPaint(); if (was && el.paused && !el.ended) el.play().catch(function () { }); plPlayIcon(); };
+  var once = function () { el.removeEventListener('seeked', once); clearTimeout(plSeekTimer); done(); };
+  el.addEventListener('seeked', once);
+  plSeekTimer = setTimeout(function () { el.removeEventListener('seeked', once); done(); }, 4000);
+}
 function plToggle() { if (!vid) return; if (vid.paused) vid.play().catch(function () { }); else vid.pause(); }
 function plControls(show) {
   var p = $('videoPlayer'); clearTimeout(plHide); p.classList.toggle('clean', !show);
@@ -722,7 +733,7 @@ ENTER.videoPlayer = function () {
   var el = vid = $('vid'); $('videoTitle').textContent = aud ? 'Tocando áudio' : it.name;
   el.playbackRate = el.defaultPlaybackRate = plSpeed; el.loop = plLoop;
   var mine = function (fn) { return function () { if (vid === el) fn(); }; };
-  ['timeupdate', 'loadedmetadata', 'durationchange', 'seeked'].forEach(function (n) { el.addEventListener(n, mine(function () { if (!plDrag) plPaint(); })); });
+  ['timeupdate', 'loadedmetadata', 'durationchange', 'seeked'].forEach(function (n) { el.addEventListener(n, mine(function () { if (!plDrag && !plSeeking) plPaint(); })); });
   el.addEventListener('play', mine(plPlayIcon)); el.addEventListener('pause', mine(function () { plPlayIcon(); plControls(true); }));
   el.addEventListener('playing', mine(function () { plControls(true); }));
   el.addEventListener('ended', mine(function () { var n = aud && neighbor(1); if (n) openMedia(n, null, true); }));
@@ -730,11 +741,11 @@ ENTER.videoPlayer = function () {
   if (!aud) el.addEventListener('click', function () { var p = $('videoPlayer'); if (p.classList.contains('fullscreen-video')) plControls(p.classList.contains('clean')); else plToggle(); });
   $('vidFull').style.display = aud ? 'none' : ''; $('vidPrev').disabled = !neighbor(-1); $('vidNext').disabled = !neighbor(1);
   $('vidSpeed').textContent = String(plSpeed).replace('.', ',') + 'x'; $('vidLoop').classList.toggle('on', plLoop);
-  plDrag = false; plPaint(0); plPlayIcon();
+  plDrag = false; plSeeking = false; plWas = false; plPaint(0); plPlayIcon();
   el.play().catch(function () { });
 };
 function stopVideo() {
-  var v = $('vid'); vid = null; if (v) { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) { } }
+  var v = $('vid'); vid = null; plSeeking = false; plDrag = false; clearTimeout(plSeekTimer); if (v) { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) { } }
   clearTimeout(plHide); var p = $('videoPlayer'); if (p) p.classList.remove('fullscreen-video', 'clean'); N.call('app.landscape', { on: false }).catch(function () { });
 }
 var zoom = 1, tx = 0, ty = 0;
@@ -858,7 +869,7 @@ async function drawBackup() {
   $('driveStatus').textContent = drive.connected ? 'CONECTADO' : 'NÃO CONECTADO';
   $('driveAccountTxt').textContent = drive.connected ? (drive.email || 'Conta Google conectada') : 'Nenhuma conta Google conectada.';
   $('btnDriveConnect').textContent = drive.connected ? 'Gerenciar conta' : 'Conectar ao Google Drive';
-  $('backupMsg').textContent = 'Último backup: ' + (app.lastBackup ? fmtDate(dkey(new Date(app.lastBackup.t))) + ' ' + pad(new Date(app.lastBackup.t).getHours()) + ':' + pad(new Date(app.lastBackup.t).getMinutes()) : 'nunca');
+  $('backupMsg').textContent = 'Último backup: ' + (app.lastBackup ? fmtDate(dkey(new Date(app.lastBackup.t))) + ' ' + pad(new Date(app.lastBackup.t).getHours()) + ':' + pad(new Date(app.lastBackup.t).getMinutes()) : 'nunca') + (app.lastBackupErr ? ' · Última falha: ' + app.lastBackupErr.msg : '');
   toggleEl($('tgAutoBackup'), app.settings.autoBackup); toggleEl($('tgIncVideos'), app.settings.incVideos); toggleEl($('tgIncPhotos'), app.settings.incPhotos);
 }
 function drawAccount() {
@@ -878,14 +889,14 @@ async function runBackup(silent) {
   try {
     var r = await N.call('drive.backup', { wifiOnly: !silent ? $('bkWifi').checked : true, incPhotos: app.settings.incPhotos, incVideos: app.settings.incVideos, replace: !!bk.replace });
     bk.running = false; bk.replace = false;
-    app.lastBackup = { t: Date.now(), files: r.files, bytes: r.bytes }; app.dirty = false; saveApp();
+    app.lastBackup = { t: Date.now(), files: r.files, bytes: r.bytes }; app.lastBackupErr = null; app.dirty = false; saveApp();
     if (silent) { toast('Backup automático concluído'); return; }
     $('bdDate').textContent = fmtDate(dkey(new Date())) + ' · ' + pad(new Date().getHours()) + ':' + pad(new Date().getMinutes());
     $('bdInfo').textContent = r.files + ' arquivos · ' + fmtBytes(r.bytes);
     stack = stack.filter(function (x) { return x !== 'backupProgress'; }); go('backupDone');
   } catch (e) {
     bk.running = false;
-    if (silent) return;
+    if (silent) { if (e.code !== 'CANCELED') { app.lastBackupErr = { t: Date.now(), msg: e.message || 'Erro desconhecido.', code: e.code }; saveApp(); if (e.code !== 'NO_WIFI' && e.code !== 'NO_NET') toast('Backup automático falhou: ' + (e.message || 'erro')); } return; }
     if (e.code === 'CANCELED') { stack = stack.filter(function (x) { return x !== 'backupProgress'; }); showScreen(topScreen()); enter(topScreen(), { back: true }); return; }
     if (e.code === 'REMOTE_EXISTS') {
       stack = stack.filter(function (x) { return x !== 'backupProgress'; }); showScreen(topScreen());
@@ -908,8 +919,10 @@ function startBackupFlow() {
   if (!app.hasBackupPass) { go('backupPassword'); return; }
   runBackup(false);
 }
-function maybeAutoBackup() {
-  if (!app.settings.autoBackup || !drive.connected || !app.hasBackupPass || !app.dirty || bk.running) return;
+async function maybeAutoBackup() {
+  if (!app.settings.autoBackup || !app.hasBackupPass || !app.dirty || bk.running) return;
+  await refreshDrive();
+  if (!drive.connected) return;
   runBackup(true);
 }
 function strength() { var v = $('backupPass1').value; $('strengthLabel').textContent = 'Força da senha: ' + (v.length < 6 ? 'Fraca' : (v.length < 10 || !/\d/.test(v) || !/[A-Za-z]/.test(v)) ? 'Média' : 'Forte'); }
@@ -1135,12 +1148,13 @@ function wire() {
   });
   on('mdAlbum', 'click', function () { pickAlbumModal('Álbum', function (v) { var it = itemById(curId); if (it) { it.album = v; saveMeta(); drawMediaDetails(); } }); });
   on('vidPlay', 'click', function () { plToggle(); plControls(true); });
-  on('vidBack', 'click', function () { if (vid) { vid.currentTime = Math.max(0, vid.currentTime - 10); plControls(true); } });
-  on('vidFwd', 'click', function () { if (vid) { vid.currentTime = Math.min(vid.duration || 0, vid.currentTime + 10); plControls(true); } });
+  on('vidBack', 'click', function () { if (vid) { plSeekTo(vid.currentTime - 10); plControls(true); } });
+  on('vidFwd', 'click', function () { if (vid) { plSeekTo(vid.currentTime + 10); plControls(true); } });
   on('vidPrev', 'click', function () { var n = neighbor(-1); if (n) openMedia(n, null, true); });
   on('vidNext', 'click', function () { var n = neighbor(1); if (n) openMedia(n, null, true); });
-  on('vidSeek', 'input', function () { if (vid && vid.duration) { plDrag = true; clearTimeout(plHide); plPaint(vid.duration * this.value / 1000); } });
-  on('vidSeek', 'change', function () { if (vid && vid.duration) vid.currentTime = vid.duration * this.value / 1000; plDrag = false; plControls(true); });
+  on('vidSeek', 'input', function () { if (vid && vid.duration) { if (!plDrag) plWas = !vid.paused; plDrag = true; clearTimeout(plHide); plPaint(vid.duration * this.value / 1000); } });
+  var seekGo = function () { var k = $('vidSeek'); if (vid && vid.duration && plDrag) plSeekTo(vid.duration * k.value / 1000); plDrag = false; plControls(true); };
+  on('vidSeek', 'change', seekGo); on('vidSeek', 'pointerup', seekGo); on('vidSeek', 'touchend', seekGo); on('vidSeek', 'pointercancel', seekGo);
   on('vidSpeed', 'click', function () { var l = [1, 1.25, 1.5, 2, 0.75]; plSpeed = l[(l.indexOf(plSpeed) + 1) % l.length]; if (vid) vid.playbackRate = vid.defaultPlaybackRate = plSpeed; this.textContent = String(plSpeed).replace('.', ',') + 'x'; plControls(true); });
   on('vidLoop', 'click', function () { plLoop = !plLoop; if (vid) vid.loop = plLoop; this.classList.toggle('on', plLoop); plControls(true); });
   on('vidFull', 'click', function () { plFull(!$('videoPlayer').classList.contains('fullscreen-video')); });

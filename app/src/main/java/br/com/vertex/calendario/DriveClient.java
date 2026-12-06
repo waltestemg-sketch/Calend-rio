@@ -60,6 +60,7 @@ final class DriveClient {
     static final String VX = "https://vertex-supremo.vertextecbr.workers.dev/api/vertex/cal/drive/";
     static final String FOLDER = "Calendario Backup";
     private String folder;
+    private boolean appData;
 
     /** POST JSON no Vertex. */
     static JSONObject vx(String path, JSONObject body) throws Exception {
@@ -93,7 +94,7 @@ final class DriveClient {
 
     static void saveRefresh(Context ctx, String rt, String email) throws Exception {
         ctx.getSharedPreferences("drive", Context.MODE_PRIVATE).edit().putBoolean("on", true).putString("email", email)
-                .putString("rt", Vault.hex(Vault.get(ctx).encPref(rt.getBytes("UTF-8")))).remove("folder").apply();
+                .putString("rt", Vault.hex(Vault.get(ctx).encPref(rt.getBytes("UTF-8")))).remove("folder").remove("appdata").apply();
     }
 
     static String refresh(Context ctx) {
@@ -123,17 +124,28 @@ final class DriveClient {
         return token;
     }
 
-    /** Pasta do backup (criada pelo app; o escopo drive.file só enxerga o que o app criou). */
+    /** Pasta do backup. Tenta a pasta comum (escopo drive.file); se o token só tiver acesso à área do app (drive.appdata), usa appDataFolder. */
     private String folder() throws Exception {
         if (folder != null) return folder;
         android.content.SharedPreferences d = ctx.getSharedPreferences("drive", Context.MODE_PRIVATE);
-        String q = "name='" + FOLDER + "' and mimeType='application/vnd.google-apps.folder' and trashed=false";
-        JSONObject o = new JSONObject(new String(json("GET", API + "files?pageSize=10&q=" + java.net.URLEncoder.encode(q, "UTF-8") + "&fields=" + java.net.URLEncoder.encode("files(id,modifiedTime)", "UTF-8") + "&orderBy=modifiedTime%20desc", null, null), "UTF-8"));
-        JSONArray a = o.optJSONArray("files");
-        if (a != null && a.length() > 0) folder = a.getJSONObject(0).getString("id");
-        else {
-            byte[] meta = new JSONObject().put("name", FOLDER).put("mimeType", "application/vnd.google-apps.folder").toString().getBytes("UTF-8");
-            folder = new JSONObject(new String(json("POST", API + "files?fields=id", "application/json; charset=UTF-8", meta), "UTF-8")).getString("id");
+        if (d.getBoolean("appdata", false)) {
+            appData = true;
+            folder = "appDataFolder";
+            return folder;
+        }
+        try {
+            String q = "name='" + FOLDER + "' and mimeType='application/vnd.google-apps.folder' and trashed=false";
+            JSONObject o = new JSONObject(new String(json("GET", API + "files?pageSize=10&q=" + java.net.URLEncoder.encode(q, "UTF-8") + "&fields=" + java.net.URLEncoder.encode("files(id,modifiedTime)", "UTF-8") + "&orderBy=modifiedTime%20desc", null, null), "UTF-8"));
+            JSONArray a = o.optJSONArray("files");
+            if (a != null && a.length() > 0) folder = a.getJSONObject(0).getString("id");
+            else {
+                byte[] meta = new JSONObject().put("name", FOLDER).put("mimeType", "application/vnd.google-apps.folder").toString().getBytes("UTF-8");
+                folder = new JSONObject(new String(json("POST", API + "files?fields=id", "application/json; charset=UTF-8", meta), "UTF-8")).getString("id");
+            }
+        } catch (DriveEx e) {
+            if (!"PERM".equals(e.code)) throw e;
+            appData = true;
+            folder = "appDataFolder";
         }
         d.edit().putString("folder", folder).apply();
         return folder;
@@ -169,7 +181,14 @@ final class DriveClient {
         String s = new String(body);
         if (code == 401) return new DriveEx("AUTH", "Sessão expirada.");
         if (code == 403 && (s.contains("storageQuota") || s.contains("quota"))) return new DriveEx("QUOTA", "Sem espaço no Drive.");
-        return new DriveEx("HTTP", "Erro " + code + " no Google Drive.");
+        String why = "";
+        try {
+            JSONObject e = new JSONObject(s).optJSONObject("error");
+            if (e != null) why = e.optString("message", "");
+        } catch (Exception ignored) {
+        }
+        if (code == 403 || code == 404) return new DriveEx("PERM", "Erro " + code + " no Google Drive" + (why.isEmpty() ? "." : ": " + why));
+        return new DriveEx("HTTP", "Erro " + code + " no Google Drive" + (why.isEmpty() ? "." : ": " + why));
     }
 
     /** Executa uma requisição simples com um retry de token. */
@@ -206,7 +225,7 @@ final class DriveClient {
         Map<String, Remote> m = new HashMap<>();
         String page = null;
         do {
-            String u = API + "files?q=" + java.net.URLEncoder.encode("'" + folder() + "' in parents and trashed=false", "UTF-8") + "&pageSize=1000&fields=" + java.net.URLEncoder.encode("nextPageToken,files(id,name,size)", "UTF-8") + (page != null ? "&pageToken=" + page : "");
+            String u = API + "files?q=" + java.net.URLEncoder.encode("'" + folder() + "' in parents and trashed=false", "UTF-8") + (appData ? "&spaces=appDataFolder" : "") + "&pageSize=1000&fields=" + java.net.URLEncoder.encode("nextPageToken,files(id,name,size)", "UTF-8") + (page != null ? "&pageToken=" + page : "");
             JSONObject o = new JSONObject(new String(json("GET", u, null, null), "UTF-8"));
             JSONArray a = o.optJSONArray("files");
             if (a != null) for (int i = 0; i < a.length(); i++) {
