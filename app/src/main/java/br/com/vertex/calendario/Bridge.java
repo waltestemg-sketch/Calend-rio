@@ -290,15 +290,32 @@ final class Bridge {
 
             /* ----- Google Drive ----- */
             case "drive.status": {
-                SharedPreferences d = sp("drive");
+                SharedPreferences d = sp(DriveClient.pn(in.optInt("slot", 1)));
                 return new JSONObject().put("connected", d.getBoolean("on", false)).put("email", d.getString("email", ""));
             }
+            case "drive.quota": {
+                JSONArray arr = new JSONArray();
+                for (int s = 1; s <= 2; s++) {
+                    SharedPreferences d = sp(DriveClient.pn(s));
+                    if (!d.getBoolean("on", false)) continue;
+                    JSONObject o = new JSONObject().put("slot", s).put("email", d.getString("email", ""));
+                    try {
+                        long[] q = new DriveClient(a, s).quota();
+                        o.put("limit", q[0]).put("usage", q[1]);
+                    } catch (Throwable t) {
+                        o.put("error", true);
+                    }
+                    arr.put(o);
+                }
+                return new JSONObject().put("accounts", arr);
+            }
             case "drive.signIn":
-                signIn(id);
+                signIn(id, in.optInt("slot", 1));
                 return NOREPLY;
             case "drive.signOut": {
-                final String rt = DriveClient.refresh(a);
-                sp("drive").edit().clear().apply();
+                final int sl = in.optInt("slot", 1);
+                final String rt = DriveClient.refresh(a, sl);
+                sp(DriveClient.pn(sl)).edit().clear().apply();
                 if (rt != null) try {
                     DriveClient.vx("revoke", new JSONObject().put("rt", rt));
                 } catch (Throwable ignored) {
@@ -439,7 +456,7 @@ final class Bridge {
     /* ----- login do Google Drive pelo Vertex: abre o navegador e espera o resgate ----- */
     private volatile int signGen = 0;
 
-    private void signIn(final int id) {
+    private void signIn(final int id, final int slot) {
         final String v = Vault.randomHex(32);
         final String c;
         try {
@@ -478,7 +495,11 @@ final class Bridge {
                             return;
                         }
                         String email = o.optString("email", "");
-                        DriveClient.saveRefresh(a, rt, email);
+                        if (slot == 2 && email.equalsIgnoreCase(sp("drive").getString("email", "-"))) {
+                            fail(id, new DriveClient.DriveEx("AUTH", "Essa é a mesma conta principal. Escolha outra conta Google."));
+                            return;
+                        }
+                        DriveClient.saveRefresh(a, rt, email, slot);
                         a.reply(id, true, new JSONObject().put("email", email).toString());
                         return;
                     } catch (Throwable t) {

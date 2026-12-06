@@ -500,7 +500,7 @@ function looseItems() { return liveItems().filter(function (i) { return !i.album
 function looseList() { return sortItems(filterItems(looseItems())); }
 var PAGE = 9, homeLimit = PAGE;
 function isCloud(i) { return !!localSet && !localSet[i.id]; }
-function mediaInner(i) { return (i.type === 'audio' ? '<span class="audiotag">' + PL_NOTE + '<small>' + esc(extOf(i.name).toUpperCase()) + '</small></span>' : '<img class="thumb" loading="lazy" src="' + thumbUrl(i.id) + '" alt="">') + (isCloud(i) ? '<img class="cloudb" src="assets/icons/g-cloud.png" alt="No Drive">' : ''); }
+function mediaInner(i, big) { return (i.type === 'audio' ? (big ? '<span class="audiotag">' + PL_NOTE + '<b class="atn">' + esc(i.name) + '</b><small class="atm">' + fmtDate(dkey(new Date(i.added || Date.now()))) + ' · ' + fmtBytes(i.size) + '</small><i class="atren" data-ren="' + i.id + '" role="button" aria-label="Renomear"><img src="assets/sheet/ic/editar.png" alt=""></i></span>' : '<span class="audiotag">' + PL_NOTE + '<small>' + esc(extOf(i.name).toUpperCase()) + '</small></span>') : '<img class="thumb" loading="lazy" src="' + thumbUrl(i.id) + '" alt="">') + (isCloud(i) ? '<img class="cloudb" src="assets/icons/g-cloud.png" alt="No Drive">' : ''); }
 function sortItems(list) {
   var s = app.settings.sortBy, a = list.slice();
   a.sort(function (x, y) { return s === 'old' ? x.added - y.added : s === 'name' ? x.name.localeCompare(y.name) : s === 'size' ? y.size - x.size : y.added - x.added; });
@@ -509,7 +509,7 @@ function sortItems(list) {
 }
 function tileHtml(i, opts) {
   var chk = opts && opts.check ? '<input type="checkbox" class="chk"' + (selected[i.id] ? ' checked' : '') + ' tabindex="-1">' : '';
-  return '<button class="media ' + (i.type === 'video' ? 'video' : '') + '" data-id="' + i.id + '" title="' + esc(i.name) + '">' + mediaInner(i) + chk + '</button>';
+  return '<button class="media ' + (i.type === 'video' ? 'video' : '') + '" data-id="' + i.id + '" title="' + esc(i.name) + '">' + mediaInner(i, true) + chk + '</button>';
 }
 function renderGrid(el, list, opts) {
   var v = app.settings.view;
@@ -565,7 +565,7 @@ async function shareItems(ids) {
 function drawSelect() {
   var list = sortItems(selectScope()), box = $('selectGrid');
   renderGrid(box, list, { check: true });
-  var n = Object.keys(selected).length; $('selTitle').textContent = n ? n + ' selecionados' : 'Selecionar itens'; if ($('selBar')) $('selBar').classList.toggle('off', !n);
+  var n = Object.keys(selected).length; $('selTitle').textContent = n ? n + ' selecionados' : 'Selecionar itens'; if ($('btnSelAll')) { var sc0 = selectScope(); $('btnSelAll').textContent = (sc0.length && sc0.every(function (x) { return selected[x.id]; })) ? 'Limpar' : 'Selecionar todos'; } if ($('selBar')) $('selBar').classList.toggle('off', !n);
 }
 function runGallerySearch() {
   var q = ($('gallerySearchInput').value || '').trim().toLowerCase(), r = $('searchResults'), g = $('searchGrid');
@@ -924,8 +924,11 @@ async function drawPermissions() {
 var drive = { connected: false, email: null };
 async function refreshDrive() { try { drive = await N.call('drive.status'); } catch (e) { drive = { connected: false }; } }
 async function drawBackup() {
-  await refreshDrive();
-  $('driveStatus').textContent = drive.connected ? 'CONECTADO' : 'NÃO CONECTADO';
+  await refreshDrive(); await refreshDrive2();
+  $('driveStatus').textContent = drive.connected ? 'CONECTADO' : 'NÃO CONECTADO'; $('driveStatus').classList.toggle('off', !drive.connected);
+  $('drive2Status').textContent = drive2.connected ? 'CONECTADO' : 'NÃO CONECTADO'; $('drive2Status').classList.toggle('off', !drive2.connected);
+  $('drive2AccountTxt').textContent = drive2.connected ? (drive2.email || 'Conta Google conectada') : 'Nenhuma conta adicionada.';
+  $('btnDrive2Connect').textContent = drive2.connected ? 'Remover conta secundária' : 'Adicionar conta secundária'; DQ.t = 0; driveQuota(true);
   $('driveAccountTxt').textContent = drive.connected ? (drive.email || 'Conta Google conectada') : 'Nenhuma conta Google conectada.';
   $('btnDriveConnect').textContent = drive.connected ? 'Gerenciar conta' : 'Conectar ao Google Drive';
   $('backupMsg').textContent = 'Último backup: ' + (app.lastBackup ? fmtDate(dkey(new Date(app.lastBackup.t))) + ' ' + pad(new Date(app.lastBackup.t).getHours()) + ':' + pad(new Date(app.lastBackup.t).getMinutes()) : 'nunca') + (app.lastBackupErr ? ' · Última falha: ' + app.lastBackupErr.msg : '');
@@ -957,7 +960,7 @@ async function runBackup(silent) {
     $('bdInfo').textContent = r.files + ' arquivos · ' + fmtBytes(r.bytes);
     stack = stack.filter(function (x) { return x !== 'backupProgress'; }); go('backupDone');
   } catch (e) {
-    bk.running = false;
+    bk.running = false; xferHide();
     if (silent) { if (e.code !== 'CANCELED') { app.lastBackupErr = { t: Date.now(), msg: e.message || 'Erro desconhecido.', code: e.code }; saveApp(); if (e.code !== 'NO_WIFI' && e.code !== 'NO_NET') toast('Backup automático falhou: ' + (e.message || 'erro')); } return; }
     if (e.code === 'CANCELED') { stack = stack.filter(function (x) { return x !== 'backupProgress'; }); showScreen(topScreen()); enter(topScreen(), { back: true }); return; }
     if (e.code === 'REMOTE_EXISTS') {
@@ -966,7 +969,8 @@ async function runBackup(silent) {
       return;
     }
     var msgs = { NO_WIFI: 'Sem Wi-Fi. Conecte-se ao Wi-Fi ou desmarque "Somente no Wi-Fi".', NO_NET: 'Sem conexão com a internet.', QUOTA: 'Espaço insuficiente no Google Drive.', AUTH: 'Conta desconectada. Conecte a conta Google novamente.' };
-    $('beMsg').textContent = 'Não foi possível concluir o backup.'; $('beDetail').textContent = msgs[e.code] || (e.message || 'Erro desconhecido.');
+    await refreshDrive2(); $('btnBeAcct').style.display = (e.code === 'QUOTA' && !drive2.connected) ? '' : 'none';
+    $('beMsg').textContent = 'Não foi possível concluir o backup.'; $('beDetail').textContent = (e.code === 'QUOTA' ? e.message : msgs[e.code]) || (e.message || 'Erro desconhecido.');
     stack = stack.filter(function (x) { return x !== 'backupProgress'; }); go('backupError');
   }
 }
@@ -1267,6 +1271,8 @@ function wire() {
   });
   on('btnReceiveBack', 'click', function () { N.call('app.finish').catch(function () { }); });
   /* backup */
+  on('btnDrive2Connect', 'click', function () { if (drive2.connected) { confirmBox('Remover conta secundária?', 'Os arquivos que estão nela continuam no Drive dessa conta, mas o app não consegue abri-los até você conectá-la de novo.', 'Remover', async function () { try { await N.call('drive.signOut', { slot: 2 }); } catch (e) { } DQ.t = 0; drawBackup(); }); } else addSecondary(); });
+  on('btnBeAcct', 'click', function () { addSecondary(); });
   on('btnDriveConnect', 'click', function () { if (drive.connected) go('driveAccount'); else connectDrive(); });
   on('btnBackupNow', 'click', startBackupFlow);
   on('btnRestoreFind', 'click', findRestore);
@@ -1381,7 +1387,7 @@ function skinIcons(root) {
 function fmtEta(sec) { sec = Math.round(sec); return sec < 60 ? sec + 's' : Math.round(sec / 60) + ' min'; }
 var XF = { kind: null, t0: 0, tm: 0 };
 var XF_TITLE = { imp: 'Salvando na galeria', bk: 'Enviando ao Drive', dl: 'Baixando do Drive', rs: 'Restaurando do Drive' };
-function xferHide() { var e = $('xfer'); if (e) e.classList.add('hide'); XF.kind = null; }
+function xferHide() { var e = $('xfer'); if (e) e.classList.add('hide'); XF.kind = null; qa('.stmeter .stm-xf').forEach(function (x) { x.style.display = 'none'; }); }
 function xferFromProg(p) {
   var k = p.kind, e = $('xfer'); if (!XF_TITLE[k] || !e) return;
   if (!unlocked) { e.classList.add('hide'); return; }
@@ -1397,17 +1403,18 @@ function xferFromProg(p) {
   if (k === 'rs') info = bytes + ' de ' + total + ' arquivos';
   else { var sp = dt > 1 ? bytes / dt : 0; info = fmtBytes(bytes) + (total ? ' de ' + fmtBytes(total) : '') + (sp ? ' · ' + fmtBytes(sp) + '/s' : '') + (sp && total > bytes ? ' · faltam ~' + fmtEta((total - bytes) / sp) : ''); }
   $('xfInfo').textContent = info;
+  qa('.stmeter .stm-xf').forEach(function (x) { x.style.display = ''; x.textContent = XF_TITLE[k] + ' ' + (total ? pct + '% · ' : '') + info; });
   clearTimeout(XF.tm); XF.tm = setTimeout(xferHide, total && bytes >= total ? 2500 : 20000);
   drawMeter();
 }
-function meterHtml() { return '<div class="stmeter"><div class="stm-h"><b>Armazenamento</b><span class="stm-live">AO VIVO</span></div><div class="stm-bar"><i class="stm-l"></i><i class="stm-c"></i></div><div class="stm-leg"><span><u class="dl"></u>No aparelho <b class="vl"></b></span><span><u class="dc"></u>No Drive <b class="vc"></b></span></div><div class="stm-bar thin"><i class="stm-d"></i></div><small class="stm-dev"></small></div>'; }
+function meterHtml() { return '<div class="stmeter"><div class="stm-h"><b>Armazenamento</b><span class="stm-live">AO VIVO</span></div><div class="stm-bar"><i class="stm-l"></i><i class="stm-c"></i></div><div class="stm-leg"><span><u class="dl"></u>No aparelho <b class="vl"></b></span><span><u class="dc"></u>No Drive <b class="vc"></b></span></div><small class="stm-xf" style="display:none"></small><div class="stm-drv"></div><div class="stm-bar thin"><i class="stm-d"></i></div><small class="stm-dev"></small></div>'; }
 function mountMeters() { ['gallery', 'backup', 'storageSettings'].forEach(function (id) { var b = document.querySelector('#' + id + ' .body'); if (b && !b.querySelector('.stmeter')) b.insertAdjacentHTML('afterbegin', meterHtml()); }); }
 var meterBusy = false;
 async function drawMeter() {
   var t = topScreen(); if (['gallery', 'backup', 'storageSettings'].indexOf(t) < 0 || meterBusy || !meta) return;
   meterBusy = true;
   try {
-    mountMeters();
+    mountMeters(); driveQuota(false); fillQuota();
     var loc = 0, cl = 0; meta.items.forEach(function (i) { if (localSet && !localSet[i.id]) cl += i.size; else loc += i.size; });
     var free = 0, tot = 0; try { var s = await N.call('storage.info'); free = s.free; tot = s.total; } catch (e) { }
     var g = loc + cl;
@@ -1427,6 +1434,36 @@ async function drawMeter() {
   }
   if (document.body) start(); else document.addEventListener('DOMContentLoaded', start);
 })();
+/* v15: renomear no proprio cartao do audio, cota do Drive e segunda conta */
+function renameItem(id) {
+  var it = itemById(id); if (!it) return;
+  var m = /(\.[A-Za-z0-9]{1,5})$/.exec(it.name), ext = m ? m[1] : '', base = ext ? it.name.slice(0, -ext.length) : it.name;
+  modalHtml('<h3>Renomear arquivo</h3><input class="field" id="fieldRenameItem" value="' + esc(base) + '"><div class="actions"><button class="secondary" id="mCancel">Cancelar</button><button class="primary" id="mOk">Salvar</button></div>');
+  $('mCancel').onclick = closeModal;
+  $('mOk').onclick = function () { var n = $('fieldRenameItem').value.trim().replace(/[\\/:*?"<>|]/g, ''); if (n) { it.name = n + ext; saveMeta(); } closeModal(); try { redrawGalleryNow(); } catch (e) { } try { if (topScreen() === 'selectItems') drawSelect(); } catch (e) { } };
+}
+document.addEventListener('click', function (e) { var t = e.target && e.target.closest ? e.target.closest('[data-ren]') : null; if (!t) return; e.stopPropagation(); e.preventDefault(); renameItem(t.getAttribute('data-ren')); }, true);
+var drive2 = { connected: false };
+async function refreshDrive2() { try { drive2 = await N.call('drive.status', { slot: 2 }); } catch (e) { drive2 = { connected: false }; } }
+var DQ = { t: 0, a: null, busy: false };
+function quotaTxt(a) { if (!a) return ''; if (a.error) return 'Armazenamento indisponível agora'; return a.limit ? fmtBytes(a.usage) + ' de ' + fmtBytes(a.limit) + ' usados · ' + fmtBytes(Math.max(0, a.limit - a.usage)) + ' livres' : fmtBytes(a.usage) + ' usados'; }
+function fillQuota() {
+  var q1 = null, q2 = null; (DQ.a || []).forEach(function (a) { if (a.slot === 2) q2 = a; else q1 = a; });
+  if ($('drvQ1')) $('drvQ1').textContent = quotaTxt(q1); if ($('drvQ2')) $('drvQ2').textContent = quotaTxt(q2);
+  var h = (DQ.a || []).map(function (a) { return (a.slot === 2 ? 'Drive 2: ' : 'Drive 1: ') + quotaTxt(a); }).join('<br>');
+  qa('.stmeter .stm-drv').forEach(function (x) { x.innerHTML = h; });
+}
+async function driveQuota(force) {
+  if (DQ.busy || (!force && Date.now() - DQ.t < 60000)) return; DQ.busy = true;
+  try { await refreshDrive(); if (drive && drive.connected) { var r = await N.call('drive.quota'); DQ.a = r.accounts || []; } else DQ.a = []; } catch (e) { }
+  DQ.t = Date.now(); DQ.busy = false; fillQuota();
+}
+async function addSecondary() {
+  await refreshDrive();
+  if (!drive.connected) { toast('Conecte primeiro a conta principal.'); return; }
+  try { toast('Escolha a segunda conta no navegador e volte ao app'); var r = await N.call('drive.signIn', { slot: 2 }); drive2 = { connected: true, email: r.email }; DQ.t = 0; toast('Conta secundária conectada'); if (topScreen() === 'backup') drawBackup(); }
+  catch (e) { infoBox('Não foi possível conectar', e.message || 'Tente novamente.'); }
+}
 /* v14: segurar o dedo numa mídia ja inicia a selecao */
 (function () {
   var tm = 0, sx = 0, sy = 0, blockT = 0;

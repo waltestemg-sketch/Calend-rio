@@ -51,9 +51,84 @@ final class DriveClient {
     private String token;
     volatile boolean cancel, paused;
 
+    private final int slot;
+    private DriveClient peer, parent;
+
     DriveClient(Context c) {
+        this(c, 1);
+    }
+
+    DriveClient(Context c, int s) {
         ctx = c;
         vault = Vault.get(c);
+        slot = s == 2 ? 2 : 1;
+    }
+
+    static String pn(int s) {
+        return s == 2 ? "drive2" : "drive";
+    }
+
+    boolean connected(int s) {
+        return ctx.getSharedPreferences(pn(s), Context.MODE_PRIVATE).getBoolean("on", false);
+    }
+
+    private DriveClient cl(int s) {
+        if (s == slot) return this;
+        if (peer == null) {
+            peer = new DriveClient(ctx, s);
+            peer.parent = this;
+        }
+        return peer;
+    }
+
+    /** Armazenamento real da conta: {limite, usado}. Limite 0 = ilimitado/desconhecido. */
+    long[] quota() throws Exception {
+        JSONObject o = new JSONObject(new String(json("GET", API + "about?fields=storageQuota", null, null), "UTF-8")).optJSONObject("storageQuota");
+        return new long[]{o == null ? 0 : o.optLong("limit", 0), o == null ? 0 : o.optLong("usage", 0)};
+    }
+
+    private int pickSlot(long[] free, boolean two, long len) throws DriveEx {
+        long need = len + 32L * 1024 * 1024;
+        if (free[1] >= need) {
+            free[1] -= len;
+            return 1;
+        }
+        if (two && free[2] >= need) {
+            free[2] -= len;
+            return 2;
+        }
+        throw new DriveEx("QUOTA", two ? "Espaço insuficiente nas duas contas do Google Drive." : "Espaço insuficiente no Google Drive. Adicione uma conta secundária para continuar o backup.");
+    }
+
+    /** Lista da conta principal + arquivos .bin/.th da secundária; remove cópias duplicadas. */
+    private Map<String, Remote> listAll() throws Exception {
+        Map<String, Remote> m = listRemote();
+        if (slot == 1 && connected(2)) {
+            Map<String, Remote> m2;
+            try {
+                m2 = cl(2).listRemote();
+            } catch (DriveEx e) {
+                throw new DriveEx(e.code, "Conta secundária: " + e.getMessage());
+            }
+            for (Map.Entry<String, Remote> e : m2.entrySet()) {
+                String n = e.getKey();
+                if (!(n.endsWith(".bin") || n.endsWith(".th"))) continue;
+                if (m.containsKey(n)) cl(2).deleteRemote(e.getValue().id);
+                else m.put(n, e.getValue());
+            }
+        }
+        return m;
+    }
+
+    private void deleteRemote(Remote r) {
+        cl(r.slot).deleteRemote(r.id);
+    }
+
+    private boolean needsUpload(String id, long len, Remote r) {
+        if (r == null) return true;
+        if (r.size == len) return false;
+        long k = ctx.getSharedPreferences("bkdone", Context.MODE_PRIVATE).getLong(id, -1);
+        return k != -1 && k != len;
     }
 
     /* ---------- autorização (login pelo Vertex) ---------- */
@@ -93,13 +168,21 @@ final class DriveClient {
     }
 
     static void saveRefresh(Context ctx, String rt, String email) throws Exception {
-        ctx.getSharedPreferences("drive", Context.MODE_PRIVATE).edit().putBoolean("on", true).putString("email", email)
+        saveRefresh(ctx, rt, email, 1);
+    }
+
+    static void saveRefresh(Context ctx, String rt, String email, int slot) throws Exception {
+        ctx.getSharedPreferences(pn(slot), Context.MODE_PRIVATE).edit().putBoolean("on", true).putString("email", email)
                 .putString("rt", Vault.hex(Vault.get(ctx).encPref(rt.getBytes("UTF-8")))).remove("folder").remove("appdata").apply();
     }
 
     static String refresh(Context ctx) {
+        return refresh(ctx, 1);
+    }
+
+    static String refresh(Context ctx, int slot) {
         try {
-            String h = ctx.getSharedPreferences("drive", Context.MODE_PRIVATE).getString("rt", "");
+            String h = ctx.getSharedPreferences(pn(slot), Context.MODE_PRIVATE).getString("rt", "");
             if (h.isEmpty()) return null;
             return new String(Vault.get(ctx).decPref(Vault.unhex(h)), "UTF-8");
         } catch (Exception e) {
@@ -109,11 +192,11 @@ final class DriveClient {
 
     private String token(boolean refresh) throws Exception {
         if (token != null && !refresh) return token;
-        String rt = refresh(ctx);
+        String rt = refresh(ctx, slot);
         if (rt == null) throw new DriveEx("AUTH", "Conecte a conta do Google Drive.");
         JSONObject o = vx("token", new JSONObject().put("rt", rt));
         if (o.optInt("_status") == 401) {
-            ctx.getSharedPreferences("drive", Context.MODE_PRIVATE).edit().putBoolean("on", false).apply();
+            ctx.getSharedPreferences(pn(slot), Context.MODE_PRIVATE).edit().putBoolean("on", false).apply();
             throw new DriveEx("AUTH", o.optString("error", "Acesso revogado. Conecte de novo."));
         }
         token = o.optString("access_token", "");
@@ -127,7 +210,7 @@ final class DriveClient {
     /** Pasta do backup. Tenta a pasta comum (escopo drive.file); se o token só tiver acesso à área do app (drive.appdata), usa appDataFolder. */
     private String folder() throws Exception {
         if (folder != null) return folder;
-        android.content.SharedPreferences d = ctx.getSharedPreferences("drive", Context.MODE_PRIVATE);
+        android.content.SharedPreferences d = ctx.getSharedPreferences(pn(slot), Context.MODE_PRIVATE);
         if (d.getBoolean("appdata", false)) {
             appData = true;
             folder = "appDataFolder";
@@ -219,6 +302,7 @@ final class DriveClient {
     static final class Remote {
         String id;
         long size;
+        int slot = 1;
     }
 
     private Map<String, Remote> listRemote() throws Exception {
@@ -233,7 +317,14 @@ final class DriveClient {
                 Remote r = new Remote();
                 r.id = f.getString("id");
                 r.size = f.optLong("size", 0);
-                m.put(f.getString("name"), r);
+                r.slot = slot;
+                String nm = f.getString("name");
+                Remote old = m.get(nm);
+                if (old == null) m.put(nm, r);
+                else if (r.size > old.size) {
+                    deleteRemote(old.id);
+                    m.put(nm, r);
+                } else deleteRemote(r.id);
             }
             page = o.optString("nextPageToken", null);
             if (page != null && page.isEmpty()) page = null;
@@ -263,8 +354,9 @@ final class DriveClient {
     }
 
     private void check() throws Exception {
-        while (paused && !cancel) Thread.sleep(300);
-        if (cancel) throw new DriveEx("CANCELED", "cancelado");
+        DriveClient r = parent != null ? parent : this;
+        while (r.paused && !r.cancel) Thread.sleep(300);
+        if (r.cancel) throw new DriveEx("CANCELED", "cancelado");
     }
 
     private interface Bytes {
@@ -438,7 +530,7 @@ final class DriveClient {
         File pf = new File(vault.dir, "bkpass.json");
         if (!pf.exists()) throw new DriveEx("NO_PASS", "Defina a senha do backup.");
         JSONObject pass = new JSONObject(new String(Vault.readAll(pf), "UTF-8"));
-        Map<String, Remote> remote = listRemote();
+        Map<String, Remote> remote = listAll();
         Remote man = remote.get("manifest.json");
         if (man != null) {
             File t = new File(ctx.getCacheDir(), "man.tmp");
@@ -451,7 +543,7 @@ final class DriveClient {
             t.delete();
             if (!rv.equals(vault.vaultId())) {
                 if (!replace) throw new DriveEx("REMOTE_EXISTS", "Existe um backup de outra galeria.");
-                for (Remote r : remote.values()) deleteRemote(r.id);
+                for (Remote r : remote.values()) deleteRemote(r);
                 remote = new HashMap<>();
                 man = null;
             }
@@ -459,6 +551,22 @@ final class DriveClient {
         String metaJson = vault.readText("meta.enc");
         JSONArray items = metaJson == null ? new JSONArray() : new JSONObject(metaJson).optJSONArray("items");
         if (items == null) items = new JSONArray();
+        final boolean two = connected(2);
+        final long[] free = {0, Long.MAX_VALUE, Long.MAX_VALUE};
+        try {
+            long[] q = quota();
+            if (q[0] > 0) free[1] = Math.max(0, q[0] - q[1]);
+        } catch (DriveEx e) {
+            if ("AUTH".equals(e.code) || "NO_NET".equals(e.code)) throw e;
+        }
+        if (two) {
+            try {
+                long[] q = cl(2).quota();
+                if (q[0] > 0) free[2] = Math.max(0, q[0] - q[1]);
+            } catch (DriveEx e) {
+                free[2] = 0;
+            }
+        }
         List<String> ids = new ArrayList<>();
         Set<String> wanted = new HashSet<>();
         Set<String> allIds = new HashSet<>();
@@ -491,7 +599,7 @@ final class DriveClient {
             included += b.length();
             if (vid) videos++; else if (!aud) photos++;
             Remote r = remote.get(id + ".bin");
-            if (r == null || (r.size != b.length() && !bkDone(id, b.length()))) {
+            if (needsUpload(id, b.length(), r)) {
                 todo.add(id);
                 totalBytes += b.length();
             } else bkMark(id, b.length());
@@ -502,7 +610,7 @@ final class DriveClient {
             if (!(n.endsWith(".bin") || n.endsWith(".th")) || wanted.contains(n)) continue;
             String base = n.substring(0, n.lastIndexOf('.'));
             // só apaga do Drive o que não existe mais na galeria (nunca por filtro de tipo)
-            if (!allIds.contains(base)) deleteRemote(e.getValue().id);
+            if (!allIds.contains(base)) deleteRemote(e.getValue());
         }
         long sent = 0;
         int done = 0;
@@ -513,7 +621,9 @@ final class DriveClient {
             final int d = done;
             final long tb = totalBytes;
             final int cnt = todo.size();
-            putBig(b, id + ".bin", remote.get(id + ".bin"), new Bytes() {
+            final Remote exB = remote.get(id + ".bin");
+            final int tslot = exB != null ? exB.slot : pickSlot(free, two, b.length());
+            cl(tslot).putBig(b, id + ".bin", exB, new Bytes() {
                 long lastEmit = 0;
 
                 @Override
@@ -527,7 +637,7 @@ final class DriveClient {
             bkMark(id, b.length());
             File th = vault.thumb(id);
             if (th.exists() && (remote.get(id + ".th") == null || remote.get(id + ".th").size != th.length()))
-                putSmall(id + ".th", Vault.readAll(th), remote.get(id + ".th"));
+                cl(remote.get(id + ".th") != null ? remote.get(id + ".th").slot : tslot).putSmall(id + ".th", Vault.readAll(th), remote.get(id + ".th"));
             sent += b.length();
             done++;
             emit(sink, "bk", done, todo.size(), sent, totalBytes, id);
@@ -535,7 +645,7 @@ final class DriveClient {
         // thumbs de itens já enviados que ainda não têm miniatura no Drive
         for (String id : ids) {
             File th = vault.thumb(id);
-            if (th.exists() && remote.get(id + ".th") == null && !todo.contains(id)) putSmall(id + ".th", Vault.readAll(th), null);
+            if (th.exists() && remote.get(id + ".th") == null && !todo.contains(id)) cl(remote.get(id + ".bin") != null ? remote.get(id + ".bin").slot : 1).putSmall(id + ".th", Vault.readAll(th), null);
             check();
         }
         File me = new File(vault.dir, "meta.enc"), ap = new File(vault.dir, "app.enc");
@@ -571,7 +681,7 @@ final class DriveClient {
     /* ---------- liberar espaço do celular (só depois de conferir que está no Drive) ---------- */
     JSONObject offload() throws Exception {
         if (!online()) throw new DriveEx("NO_NET", "Sem internet.");
-        Map<String, Remote> remote = listRemote();
+        Map<String, Remote> remote = listAll();
         Remote man = remote.get("manifest.json");
         if (man == null || remote.get("meta.enc") == null) throw new DriveEx("NOT_FOUND", "Faça o backup antes de liberar espaço.");
         File t = new File(ctx.getCacheDir(), "man.tmp");
@@ -592,7 +702,7 @@ final class DriveClient {
             File b = vault.bin(id);
             if (!b.exists()) continue;
             Remote r = remote.get(id + ".bin");
-            if (r == null || (r.size != b.length() && !bkDone(id, b.length()))) {
+            if (needsUpload(id, b.length(), r)) {
                 kept++;
                 continue;
             }
@@ -617,7 +727,14 @@ final class DriveClient {
         Object old = LOCKS.putIfAbsent(id, lock);
         if (old != null) lock = old;
         synchronized (lock) {
-            if (!b.exists()) new DriveClient(c).fetchOne(id, sink);
+            if (!b.exists()) {
+                try {
+                    new DriveClient(c).fetchOne(id, sink);
+                } catch (DriveEx e) {
+                    if ("NOT_FOUND".equals(e.code) && new DriveClient(c).connected(2)) new DriveClient(c, 2).fetchOne(id, sink);
+                    else throw e;
+                }
+            }
         }
         return b;
     }
@@ -694,7 +811,7 @@ final class DriveClient {
 
     JSONObject restore(String password, Sink sink) throws Exception {
         if (!online()) throw new DriveEx("NO_NET", "Sem internet.");
-        Map<String, Remote> remote = listRemote();
+        Map<String, Remote> remote = listAll();
         Remote man = remote.get("manifest.json");
         if (man == null) throw new DriveEx("NOT_FOUND", "Nenhum backup encontrado.");
         File t = new File(ctx.getCacheDir(), "man.tmp");
@@ -747,7 +864,7 @@ final class DriveClient {
                 skipped++;
             } else if (rb != null) {
                 File tmp = new File(vault.dir, id + ".tmp");
-                download(rb.id, tmp, null);
+                cl(rb.slot).download(rb.id, tmp, null);
                 if (tmp.length() != rb.size || !tmp.renameTo(lb)) {
                     tmp.delete();
                     continue;
@@ -756,7 +873,7 @@ final class DriveClient {
             File lt = vault.thumb(id);
             if (rt != null && (!lt.exists() || lt.length() != rt.size)) {
                 try {
-                    download(rt.id, lt, null);
+                    cl(rt.slot).download(rt.id, lt, null);
                 } catch (DriveEx e) {
                     if (!"HTTP".equals(e.code)) throw e;
                 }
