@@ -936,6 +936,7 @@ async function drawBackup() {
   toggleEl($('tgOffload'), offloadOn());
   toggleEl($('tgAutoBackup'), app.settings.autoBackup); toggleEl($('tgIncVideos'), app.settings.incVideos); toggleEl($('tgIncPhotos'), app.settings.incPhotos);
 }
+var PRIM_MSG = 'A conta principal precisa continuar conectada: é por ela que o app abre todas as mídias, inclusive as guardadas na conta secundária. A troca automática serve só para guardar arquivos novos quando o espaço da principal acaba.';
 function drawAccount() {
   $('acctEmail').textContent = drive.email || '—';
   $('acctUsage').textContent = 'Usado por este backup: ' + (app.lastBackup ? fmtBytes(app.lastBackup.bytes) : '—');
@@ -1283,8 +1284,8 @@ function wire() {
   on('btnBkCancel', 'click', function () { confirmBox('Cancelar backup?', 'Os arquivos já enviados permanecem no Drive.', 'Cancelar backup', function () { N.call('drive.cancel').catch(function () { }); }); });
   on('btnBdOk', 'click', function () { stack = stack.filter(function (x) { return x !== 'backupDone'; }); showScreen(topScreen()); enter(topScreen(), { back: true }); });
   on('btnBeRetry', 'click', function () { stack = stack.filter(function (x) { return x !== 'backupError'; }); startBackupFlow(); });
-  on('btnDisconnect', 'click', function () { confirmBox('Desconectar conta Google?', 'Os backups existentes não serão apagados.', 'Desconectar', async function () { try { await N.call('drive.signOut'); } catch (e) { } drive = { connected: false }; toast('Conta desconectada'); stack = stack.filter(function (x) { return x !== 'driveAccount'; }); showScreen(topScreen()); enter(topScreen(), { back: true }); }); });
-  on('btnSwitchAcct', 'click', async function () { try { await N.call('drive.signOut'); } catch (e) { } drive = { connected: false }; connectDrive().then(function () { drawAccount(); }); });
+  on('btnDisconnect', 'click', function () { if (drive2.connected) { infoBox('Conta principal em uso', PRIM_MSG); return; } confirmBox('Desconectar conta Google?', 'Os backups existentes não serão apagados.', 'Desconectar', async function () { try { await N.call('drive.signOut'); } catch (e) { } drive = { connected: false }; toast('Conta desconectada'); stack = stack.filter(function (x) { return x !== 'driveAccount'; }); showScreen(topScreen()); enter(topScreen(), { back: true }); }); });
+  on('btnSwitchAcct', 'click', async function () { if (drive2.connected) { infoBox('Conta principal em uso', PRIM_MSG); return; } try { await N.call('drive.signOut'); } catch (e) { } drive = { connected: false }; connectDrive().then(function () { drawAccount(); }); });
   on('btnRestoreGo', 'click', startRestoreFlow);
   on('btnRestorePass', 'click', runRestore);
   on('btnRsCancel', 'click', function () { confirmBox('Cancelar restauração?', 'A restauração será interrompida.', 'Cancelar restauração', function () { N.call('drive.cancel').catch(function () { }); }); });

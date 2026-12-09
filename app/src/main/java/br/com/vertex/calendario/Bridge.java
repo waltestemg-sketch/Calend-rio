@@ -314,6 +314,8 @@ final class Bridge {
                 return NOREPLY;
             case "drive.signOut": {
                 final int sl = in.optInt("slot", 1);
+                if (sl == 1 && sp(DriveClient.pn(2)).getBoolean("on", false))
+                    throw new DriveClient.DriveEx("PRIMARY_NEEDED", "A conta principal precisa continuar conectada para abrir as mídias. Remova a secundária antes.");
                 final String rt = DriveClient.refresh(a, sl);
                 sp(DriveClient.pn(sl)).edit().clear().apply();
                 if (rt != null) try {
