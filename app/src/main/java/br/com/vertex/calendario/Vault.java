@@ -312,10 +312,10 @@ final class Vault {
         final java.nio.channels.FileChannel ch = r.getChannel();
         return new InputStream() {
             long pos = start;
-            byte[] cur = null;
-            int curIdx = -1;
-            Thread prod;
-            java.util.concurrent.ArrayBlockingQueue<Object[]> q;
+            volatile byte[] cur = null;
+            volatile int curIdx = -1;
+            volatile Thread prod;
+            volatile java.util.concurrent.ArrayBlockingQueue<Object[]> q;
             volatile boolean closed;
 
             private void startProd(final int from) {
@@ -353,18 +353,23 @@ final class Vault {
             }
 
             private void stopProd() {
-                if (prod != null) prod.interrupt();
+                Thread t = prod;
+                if (t != null) t.interrupt();
                 prod = null;
                 q = null;
             }
 
             private void load() throws IOException {
                 int idx = (int) (pos / CHUNK);
-                if (idx == curIdx) return;
-                if (prod == null) startProd(idx);
+                if (idx == curIdx && cur != null) return;
+                if (closed) throw new IOException("fechado");
+                if (prod == null || q == null) startProd(idx);
                 try {
                     while (true) {
-                        Object[] it = q.take();
+                        java.util.concurrent.ArrayBlockingQueue<Object[]> qq = q;
+                        if (closed || qq == null) throw new IOException("fechado");
+                        Object[] it = qq.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS);
+                        if (it == null) continue; // espera sem travar para sempre se o fluxo for fechado
                         if (it[1] instanceof IOException) throw (IOException) it[1];
                         int got = (Integer) it[0];
                         if (got < idx) continue; // avançou (skip): descarta
@@ -390,15 +395,25 @@ final class Vault {
 
             @Override
             public int read(byte[] b, int o, int len) throws IOException {
-                if (closed) throw new IOException("fechado");
-                if (len == 0) return 0;
-                if (pos > last) return -1;
-                load();
-                int inChunk = (int) (pos - (long) curIdx * CHUNK);
-                int n = (int) Math.min(Math.min(len, cur.length - inChunk), last - pos + 1);
-                System.arraycopy(cur, inChunk, b, o, n);
-                pos += n;
-                return n;
+                try {
+                    if (closed) throw new IOException("fechado");
+                    if (len == 0) return 0;
+                    if (pos > last) return -1;
+                    load();
+                    byte[] c = cur;
+                    if (c == null || closed) throw new IOException("fechado");
+                    int inChunk = (int) (pos - (long) curIdx * CHUNK);
+                    int n = (int) Math.min(Math.min(len, c.length - inChunk), last - pos + 1);
+                    if (n <= 0) return -1;
+                    System.arraycopy(c, inChunk, b, o, n);
+                    pos += n;
+                    return n;
+                } catch (IOException e) {
+                    throw e;
+                } catch (Throwable t) {
+                    // nunca deixa estourar erro solto na thread do WebView (derrubava o app)
+                    throw new IOException("leitura falhou");
+                }
             }
 
             @Override
@@ -417,7 +432,10 @@ final class Vault {
             public void close() throws IOException {
                 closed = true;
                 stopProd();
-                r.close();
+                try {
+                    r.close();
+                } catch (Throwable ignored) {
+                }
             }
         };
     }

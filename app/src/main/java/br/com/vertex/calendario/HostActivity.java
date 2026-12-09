@@ -79,6 +79,20 @@ public abstract class HostActivity extends AppCompatActivity {
             public void onPageFinished(WebView v, String url) {
                 ready = true;
             }
+
+            @Override
+            @android.annotation.TargetApi(26)
+            public boolean onRenderProcessGone(WebView v, android.webkit.RenderProcessGoneDetail d) {
+                // sem isto, qualquer queda do motor da tela derruba o app inteiro
+                ready = false;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!isFinishing()) recreate();
+                    }
+                });
+                return true;
+            }
         });
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
