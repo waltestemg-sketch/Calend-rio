@@ -347,6 +347,18 @@ final class Bridge {
                     drive = null;
                 }
             }
+            case "drive.where":
+                return new JSONObject().put("email", DriveClient.whereIs(a, in.optString("id", "").replaceAll("[^0-9a-f]", "")));
+            case "drive.scan": {
+                for (int s2 = 1; s2 <= 2; s2++) {
+                    if (!sp(DriveClient.pn(s2)).getBoolean("on", false)) continue;
+                    try {
+                        new DriveClient(a, s2).scan();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                return new JSONObject().put("ok", true);
+            }
             case "drive.fetch": {
                 ImportService.on(a);
                 try {

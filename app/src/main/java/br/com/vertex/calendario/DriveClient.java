@@ -329,7 +329,33 @@ final class DriveClient {
             page = o.optString("nextPageToken", null);
             if (page != null && page.isEmpty()) page = null;
         } while (page != null);
+        learn(m);
         return m;
+    }
+
+    /** Guarda em qual conta do Drive cada mídia está (id -> e-mail). */
+    private void learn(Map<String, Remote> m) {
+        try {
+            String em = ctx.getSharedPreferences(pn(slot), Context.MODE_PRIVATE).getString("email", "");
+            if (em == null || em.isEmpty()) return;
+            android.content.SharedPreferences.Editor ed = ctx.getSharedPreferences("bkacct", Context.MODE_PRIVATE).edit();
+            for (String n : m.keySet()) if (n.endsWith(".bin")) ed.putString(n.substring(0, n.length() - 4), em);
+            ed.apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static String whereIs(Context c, String id) {
+        try {
+            return c.getSharedPreferences("bkacct", Context.MODE_PRIVATE).getString(id, "");
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    /** Lê a lista da conta só para descobrir quais mídias estão nela. */
+    void scan() throws Exception {
+        listRemote();
     }
 
     private void deleteRemote(String id) {
@@ -659,6 +685,11 @@ final class DriveClient {
         JSONObject m = new JSONObject().put("v", 1).put("vid", vault.vaultId()).put("salt", pass.getString("salt")).put("iter", pass.getInt("iter")).put("wrap", pass.getString("wrap"))
                 .put("date", System.currentTimeMillis()).put("photos", photos).put("videos", videos).put("items", ids.size()).put("bytes", included).put("albums", albums);
         putSmall("manifest.json", m.toString().getBytes("UTF-8"), remote.get("manifest.json"));
+        try {
+            listRemote();
+            if (connected(2)) cl(2).listRemote();
+        } catch (Throwable ignored) {
+        }
         return new JSONObject().put("files", ids.size()).put("bytes", included);
     }
 
@@ -731,8 +762,22 @@ final class DriveClient {
                 try {
                     new DriveClient(c).fetchOne(id, sink);
                 } catch (DriveEx e) {
-                    if ("NOT_FOUND".equals(e.code) && new DriveClient(c).connected(2)) new DriveClient(c, 2).fetchOne(id, sink);
-                    else throw e;
+                    if (!"NOT_FOUND".equals(e.code)) throw e;
+                    DriveClient p = new DriveClient(c);
+                    try {
+                        if (p.connected(2)) new DriveClient(c, 2).fetchOne(id, sink);
+                        else throw e;
+                    } catch (DriveEx e2) {
+                        if (!"NOT_FOUND".equals(e2.code)) throw e2;
+                        String w = whereIs(c, id);
+                        String c1 = c.getSharedPreferences(pn(1), Context.MODE_PRIVATE).getString("email", "");
+                        String c2 = p.connected(2) ? c.getSharedPreferences(pn(2), Context.MODE_PRIVATE).getString("email", "") : "";
+                        boolean here = !w.isEmpty() && (w.equalsIgnoreCase(c1) || w.equalsIgnoreCase(c2));
+                        throw new DriveEx("NOT_FOUND", w.isEmpty()
+                                ? "Arquivo não encontrado nas contas conectadas. Conecte a conta onde ele foi salvo."
+                                : here ? "Este arquivo estava na conta " + w + ", mas não está mais nela."
+                                : "Este arquivo está salvo na conta " + w + ". Conecte essa conta para abrir.");
+                    }
                 }
             }
         }

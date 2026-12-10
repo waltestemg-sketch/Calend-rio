@@ -802,6 +802,14 @@ function drawMediaDetails() {
   $('mdNameV').textContent = it.name; $('mdDate').textContent = fmtDate(dkey(new Date(it.added))) + ' ' + pad(new Date(it.added).getHours()) + ':' + pad(new Date(it.added).getMinutes());
   $('mdAlbumV').textContent = al ? al.name : 'Sem álbum'; $('mdSize').textContent = fmtBytes(it.size) + (it.w ? ' · ' + it.w + '×' + it.h : '');
   $('mdType').textContent = it.type === 'video' ? 'Vídeo' : it.type === 'audio' ? 'Áudio' : 'Foto';
+  $('mdDrive').textContent = '…';
+  (async function () {
+    try {
+      var r = await N.call('drive.where', { id: it.id });
+      if (!r.email) { await refreshDrive(); if (drive && drive.connected) { await N.call('drive.scan'); r = await N.call('drive.where', { id: it.id }); } }
+      if (curId === it.id) $('mdDrive').textContent = r.email || 'Não identificada';
+    } catch (e) { if (curId === it.id) $('mdDrive').textContent = 'Não identificada'; }
+  })();
 }
 
 /* ---------- importação ---------- */
@@ -943,7 +951,7 @@ function drawAccount() {
   $('acctLast').textContent = 'Último backup: ' + (app.lastBackup ? fmtDate(dkey(new Date(app.lastBackup.t))) : 'nunca');
 }
 async function connectDrive() {
-  try { toast('Escolha a conta no navegador e volte ao app'); var r = await N.call('drive.signIn'); drive = { connected: true, email: r.email }; toast('Conta conectada'); drawBackup(); }
+  try { toast('Escolha a conta no navegador e volte ao app'); var r = await N.call('drive.signIn'); drive = { connected: true, email: r.email }; toast('Conta conectada'); N.call('drive.scan').catch(function () { }); drawBackup(); }
   catch (e) { infoBox('Não foi possível conectar', e.message || 'Tente novamente.'); }
 }
 var bk = { running: false, paused: false };
@@ -1462,7 +1470,7 @@ async function driveQuota(force) {
 async function addSecondary() {
   await refreshDrive();
   if (!drive.connected) { toast('Conecte primeiro a conta principal.'); return; }
-  try { toast('Escolha a segunda conta no navegador e volte ao app'); var r = await N.call('drive.signIn', { slot: 2 }); drive2 = { connected: true, email: r.email }; DQ.t = 0; toast('Conta secundária conectada'); if (topScreen() === 'backup') drawBackup(); }
+  try { toast('Escolha a segunda conta no navegador e volte ao app'); var r = await N.call('drive.signIn', { slot: 2 }); drive2 = { connected: true, email: r.email }; DQ.t = 0; toast('Conta secundária conectada'); N.call('drive.scan').catch(function () { }); if (topScreen() === 'backup') drawBackup(); }
   catch (e) { infoBox('Não foi possível conectar', e.message || 'Tente novamente.'); }
 }
 /* v14: segurar o dedo numa mídia ja inicia a selecao */
