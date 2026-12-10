@@ -565,7 +565,7 @@ async function shareItems(ids) {
 function drawSelect() {
   var list = sortItems(selectScope()), box = $('selectGrid');
   renderGrid(box, list, { check: true });
-  var n = Object.keys(selected).length; $('selTitle').textContent = n ? n + ' selecionados' : 'Selecionar itens'; if ($('btnSelAll')) { var sc0 = selectScope(); $('btnSelAll').textContent = (sc0.length && sc0.every(function (x) { return selected[x.id]; })) ? 'Limpar' : 'Selecionar todos'; } if ($('selBar')) $('selBar').classList.toggle('off', !n);
+  var n = Object.keys(selected).length; $('selTitle').textContent = n ? n + ' selecionados' : 'Selecionar itens'; if ($('btnSelAll')) { var sc0 = selectScope(); $('btnSelAll').textContent = (sc0.length && sc0.every(function (x) { return selected[x.id]; })) ? 'Limpar' : 'Selecionar todos'; } if ($('selBar')) $('selBar').classList.toggle('off', !n); if ($('btnSelDet')) $('btnSelDet').style.display = n === 1 ? '' : 'none';
 }
 function runGallerySearch() {
   var q = ($('gallerySearchInput').value || '').trim().toLowerCase(), r = $('searchResults'), g = $('searchGrid');
@@ -1210,12 +1210,14 @@ function wire() {
   delegate('selectGrid', '[data-id]', function (t) { var id = t.getAttribute('data-id'); if (selected[id]) delete selected[id]; else selected[id] = true; drawSelect(); });
   on('btnSelAll', 'click', function () { var sc = selectScope(), all = sc.length && sc.every(function (i) { return selected[i.id]; }); if (all) selected = {}; else sc.forEach(function (i) { selected[i.id] = true; }); drawSelect(); });
   on('btnSelMenu', 'click', function () {
-    modalHtml('<h3>Opções da seleção</h3><div class="actions" style="flex-direction:column;gap:10px"><button class="secondary" id="oAll">Selecionar todos</button><button class="secondary" id="oNone">Desmarcar todos</button><button class="secondary" id="oFav">Favoritar selecionados</button><button class="secondary" id="oClose">Fechar</button></div>');
+    modalHtml('<h3>Opções da seleção</h3><div class="actions" style="flex-direction:column;gap:10px"><button class="secondary" id="oAll">Selecionar todos</button><button class="secondary" id="oNone">Desmarcar todos</button><button class="secondary" id="oFav">Favoritar selecionados</button><button class="secondary" id="oDet">Detalhes da mídia</button><button class="secondary" id="oClose">Fechar</button></div>');
     $('oAll').onclick = function () { closeModal(); selectScope().forEach(function (i) { selected[i.id] = true; }); drawSelect(); };
     $('oNone').onclick = function () { closeModal(); selected = {}; drawSelect(); };
     $('oFav').onclick = function () { closeModal(); var ids = Object.keys(selected); if (!ids.length) { toast('Selecione ao menos um item.'); return; } ids.forEach(function (id) { var i = itemById(id); if (i) i.fav = true; }); saveMeta(); toast('Itens adicionados aos favoritos'); };
+    $('oDet').onclick = function () { closeModal(); var ids = Object.keys(selected); if (ids.length !== 1) { toast('Selecione um único item.'); return; } curId = ids[0]; go('mediaDetails'); };
     $('oClose').onclick = closeModal;
   });
+  on('btnSelDet', 'click', function () { var ids = Object.keys(selected); if (ids.length !== 1) { toast('Selecione um único item.'); return; } curId = ids[0]; go('mediaDetails'); });
   on('btnSelShare', 'click', function () { shareItems(Object.keys(selected)); });
   on('btnSelMove', 'click', function () { var ids = Object.keys(selected); if (!ids.length) { toast('Selecione ao menos um item.'); return; } pickAlbumModal('Mover para álbum', function (v) { ids.forEach(function (id) { var i = itemById(id); if (i) i.album = v; }); saveMeta(); selected = {}; drawSelect(); toast('Salvo'); }); });
   on('btnSelSave', 'click', function () { var ids = Object.keys(selected); if (!ids.length) { toast('Selecione ao menos um item.'); return; } exportItems(ids); });
